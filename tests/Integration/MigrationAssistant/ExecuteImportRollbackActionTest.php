@@ -10,11 +10,15 @@ use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Frontend\Providers\FrontendServiceProvider;
+use Capell\MigrationAssistant\Actions\AuthorizeInPlaceRollbackActorAction;
 use Capell\MigrationAssistant\Actions\CreateDatabaseRollbackReportAction;
 use Capell\MigrationAssistant\Actions\CreateImportRollbackReportAction;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
+use Capell\MigrationAssistant\Actions\InvalidateRollbackCachesAction;
 use Capell\MigrationAssistant\Actions\RegisterDatabaseSourceLabelAction;
 use Capell\MigrationAssistant\Actions\RetryImportSessionAction;
+use Capell\MigrationAssistant\Console\Commands\ExecuteMigrationAssistantRollbackCommand;
+use Capell\MigrationAssistant\Data\DatabaseImportWritePlan;
 use Capell\MigrationAssistant\Data\DatabaseRollbackChange;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Data\RollbackExecutionResultData;
@@ -22,10 +26,12 @@ use Capell\MigrationAssistant\Data\SourceKeyImportResult;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
+use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackAudit;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
+use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
 use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Capell\MigrationAssistant\Support\RollbackPurgeGuard;
 use Capell\MigrationAssistant\Support\SourceKeyImporter;
@@ -38,11 +44,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Spatie\LaravelSettings\Models\SettingsProperty;
 use Spatie\MediaLibrary\MediaCollections\Filesystem;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 beforeEach(function (): void {
     Gate::before(static fn (): bool => true);
@@ -259,6 +267,7 @@ it('rejects tampered before-images and detects target edits even when timestamps
     } else {
         DB::table($target->getTable())->where('id', $target->getKey())->update(['name' => 'Local edit']);
     }
+
     $result = ExecuteImportRollbackAction::run($report->refresh(), actor: $actor);
     expect($result->skipped[0]['reason'])->toBe($tamper === 'image' ? 'invalid_provenance' : 'edited_after_import');
     expect($target->refresh()->name)->toBe($tamper === 'image' ? 'Imported' : 'Local edit');
@@ -275,6 +284,7 @@ it('restores the source mapping with an updated target on rollback', function ()
         if (! $user->exists) {
             $user->forceFill(User::factory()->make()->getAttributes());
         }
+
         $user->forceFill(['name' => $row['name']])->save();
 
         return $user->refresh();
@@ -297,10 +307,12 @@ it('rolls back created and updated database entities', function (string $entity,
         (require __DIR__ . '/../../../../navigation/database/migrations/2026_05_10_190860_01_create_navigations_table.php')->up();
         (require __DIR__ . '/../../../../navigation/database/migrations/2026_11_14_000001_scope_navigation_key_uniqueness_to_active_menus.php')->up();
     }
+
     if ($entity === 'article') {
         app()->register(FrontendServiceProvider::class);
         (require __DIR__ . '/../../../../blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
     }
+
     $model = match ($entity) {
         'user' => User::factory()->create(),
         'role' => Role::query()->create(['name' => 'imported-test-role', 'guard_name' => 'web']),
@@ -320,6 +332,7 @@ it('rolls back created and updated database entities', function (string $entity,
         $model->forceFill([$field => $entity === 'setting' ? '"after"' : 'After import'])->save();
         $model->refresh();
     }
+
     $session = ImportSession::query()->create([
         'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
@@ -380,6 +393,7 @@ it('rejects siteless rollback for a non-global actor despite rollback permission
     $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($target, $session)]);
     $other = User::factory()->create();
     $other->givePermissionTo(MigrationAssistantPermission::ImportSessionRollback->value);
+
     $result = ExecuteImportRollbackAction::run($report, actor: $other);
     expect($result->rejected)->toBeTrue()->and($result->skipped[0]['reason'])->toBe('unauthorized')->and($target->fresh())->not->toBeNull();
 });
@@ -392,6 +406,7 @@ it('does not roll back a target when a later import changed its source mapping',
         if (! $user->exists) {
             $user->forceFill(User::factory()->make()->getAttributes());
         }
+
         $user->forceFill(['name' => $row['name']])->save();
 
         return $user->refresh();
@@ -476,6 +491,7 @@ it('rejects a database report with altered signed rollback progress', function (
     if (! is_array($summary) || ! is_array($summary['rollback_execution'] ?? null)) {
         throw new LogicException('Expected rollback progress.');
     }
+
     $summary['rollback_execution']['resolved_indices'] = [0, 1];
     $report->forceFill(['summary' => $summary])->saveQuietly();
     $result = ExecuteImportRollbackAction::run($report->refresh(), actor: $actor);
@@ -532,6 +548,7 @@ it('resolves missing database targets and clears their mapping for future import
         if (! $user->exists) {
             $user->forceFill(User::factory()->make()->getAttributes());
         }
+
         $user->forceFill(['name' => $row['name']])->save();
 
         return $user;
@@ -633,13 +650,14 @@ it('purges a created soft-deleting row on rollback so the same key can be import
         ->and(Navigation::withTrashed()->where('key', 'main')->exists())->toBeFalse();
 });
 
-it('journals created role assignments and removes only those on rollback', function (): void {
+it('journals created role assignments and keeps each grant for the operator on rollback', function (): void {
     $actor = migrationAssistantRollbackActor();
     $user = User::factory()->create();
     $kept = Role::findOrCreate('kept-role');
     $imported = Role::findOrCreate('imported-role');
     $user->assignRole($kept);
     $user->assignRole($imported);
+
     $session = ImportSession::query()->create([
         'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
@@ -649,12 +667,19 @@ it('journals created role assignments and removes only those on rollback', funct
         migrationAssistantRolePair($imported, $user),
     ]);
 
-    expect(data_get($report->summary, 'entities.model_has_roles.created'))->toBe(1);
+    expect(data_get($report->summary, 'entities.model_has_roles.created'))->toBe(1)
+        ->and(data_get($report->summary, 'manual_instructions'))->toBe(1)
+        ->and($report->manual_instructions)->toContain('stays in model_has_roles');
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
 
-    expect($result->rejected)->toBeFalse()->and($result->deleted)->toBe(1)->and($result->skipped)->toBe([])
-        ->and($user->fresh()->roles->pluck('name')->all())->toContain('kept-role')->not->toContain('imported-role');
-    expect(ExecuteImportRollbackAction::run($report->refresh(), actor: $actor)->deleted)->toBe(0);
+    // A grant made again by hand is identical to the imported one, so the rollback never deletes a grant.
+    expect($result->rejected)->toBeFalse()->and($result->deleted)->toBe(0)->and($result->manualInstructions)->toBe(1)
+        ->and(array_column($result->skipped, 'reason'))->toBe(['grant_kept'])
+        ->and($user->fresh()->roles->pluck('name')->all())->toContain('kept-role')->toContain('imported-role');
+
+    // Once the operator removes it, nothing is left.
+    $user->removeRole($imported);
+    expect(ExecuteImportRollbackAction::run($report->refresh(), actor: $actor)->manualInstructions)->toBe(0);
 });
 
 it('rejects a role assignment entry that was altered after signing', function (): void {
@@ -674,6 +699,7 @@ it('rejects a role assignment entry that was altered after signing', function ()
     if (! is_array($provenance) || ! is_array($entries) || ! is_array($entries[0] ?? null)) {
         throw new LogicException('Expected rollback provenance entries.');
     }
+
     $entries[0]['role_id'] = 999;
     $provenance['entries'] = $entries;
     $report->forceFill(['provenance' => $provenance])->saveQuietly();
@@ -688,7 +714,7 @@ function migrationAssistantRolePair(Spatie\Permission\Contracts\Role $role, User
     return ['role_id' => migrationAssistantRollbackModelKey(Role::query()->where('name', $role->name)->firstOrFail()), 'model_type' => $user->getMorphClass(), 'model_id' => migrationAssistantRollbackModelKey($user)];
 }
 
-it('removes only the journalled team assignment of a role pair when permission teams are enabled', function (): void {
+it('counts only the journalled team assignment of a role pair when permission teams are enabled', function (): void {
     $user = User::factory()->create();
     $role = Role::findOrCreate('team-role');
     Schema::dropIfExists('model_has_roles');
@@ -703,19 +729,26 @@ it('removes only the journalled team assignment of a role pair when permission t
     foreach ([1, 2] as $team) {
         DB::table('model_has_roles')->insert(['role_id' => $role->getKey(), 'model_type' => $user->getMorphClass(), 'model_id' => $user->getKey(), 'team_id' => $team]);
     }
+
     $session = ImportSession::query()->create([
         'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
     ]);
     $report = CreateDatabaseRollbackReportAction::run($session, [], [[...migrationAssistantRolePair($role, $user), 'team_id' => 1]]);
+    expect($report->manual_instructions)->toContain('#' . $user->getKey() . ' (team 1) stays in model_has_roles');
 
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
 
-    expect($result->deleted)->toBe(1)
-        ->and(DB::table('model_has_roles')->where('role_id', $role->getKey())->pluck('team_id')->all())->toBe([2]);
+    DB::table('model_has_roles')->where('team_id', 2)->delete();
+
+    // The other team's assignment is not the import's, so removing it leaves the journalled one still to review.
+    expect($result->deleted)->toBe(0)->and($result->manualInstructions)->toBe(1)
+        ->and(ExecuteImportRollbackAction::run($report->refresh(), actor: $actor)->manualInstructions)->toBe(1);
+    DB::table('model_has_roles')->where('team_id', 1)->delete();
+    expect(ExecuteImportRollbackAction::run($report->refresh(), actor: $actor)->manualInstructions)->toBe(0);
 });
 
-it('still removes a role assignment that was re-created after the import, because a pivot row has no edit guard', function (): void {
+it('keeps a role grant made again by hand after the import and leaves it as a manual step', function (): void {
     $actor = migrationAssistantRollbackActor();
     $user = User::factory()->create();
     $role = Role::findOrCreate('recreated-role');
@@ -725,11 +758,220 @@ it('still removes a role assignment that was re-created after the import, becaus
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
     ]);
     $report = CreateDatabaseRollbackReportAction::run($session, [], [migrationAssistantRolePair($role, $user)]);
+    // Revoked and granted again by hand: the row is identical to the one the import wrote.
     $user->removeRole($role);
     $user->assignRole($role);
 
-    expect(ExecuteImportRollbackAction::run($report, actor: $actor)->deleted)->toBe(1)
-        ->and($user->fresh()?->hasRole('recreated-role'))->toBeFalse();
+    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]))->toBe(ExecuteMigrationAssistantRollbackCommand::MANUAL_STEPS_REMAIN)
+        ->and($user->fresh()?->hasRole('recreated-role'))->toBeTrue();
+});
+
+it('removes a kept role grant when the rollback deletes the user it was granted to, even without model events', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('orphaned-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($user, $session)], [migrationAssistantRolePair($role, $user)]);
+    $userId = $user->getKey();
+
+    // The dry run predicts the clean-up, so its count and exit code match what the real run leaves.
+    $preview = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
+    expect($preview->manualInstructions)->toBe(0)->and($preview->skipped)->toBe([])
+        ->and(DB::table('model_has_roles')->where('model_id', $userId)->exists())->toBeTrue();
+
+    // A signed in-place rollback deletes without model events, so the permission package never detaches the grant.
+    $result = Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
+
+    // Left behind, the grant would pass its role to the next user created with the same key; it is not reported as kept.
+    expect($result->rejected)->toBeFalse()->and($result->manualInstructions)->toBe(0)->and($result->skipped)->toBe([])
+        ->and(User::query()->whereKey($userId)->exists())->toBeFalse()
+        ->and(DB::table('model_has_roles')->where('model_id', $userId)->where('role_id', $role->getKey())->exists())->toBeFalse();
+});
+
+it('removes a grant an earlier run kept once a later run deletes the user it was granted to', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create(['name' => 'Imported reader']);
+    $role = Role::findOrCreate('kept-then-orphaned-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($user, $session)], [migrationAssistantRolePair($role, $user)]);
+    $userId = $user->getKey();
+    DB::table('users')->where('id', $userId)->update(['name' => 'Edited by hand']);
+
+    // The edited user stays, so the first run keeps the grant as a manual step and resolves it.
+    $first = Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
+    expect(array_column($first->skipped, 'reason'))->toContain('edited_after_import', 'grant_kept')
+        ->and($first->manualInstructions)->toBe(1);
+
+    DB::table('users')->where('id', $userId)->update(['name' => 'Imported reader']);
+    $preview = ExecuteImportRollbackAction::run($report->refresh(), actor: $actor, dryRun: true);
+    $second = Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report->refresh(), actor: $actor));
+
+    // The second run deletes the user; a grant skipped as already resolved would be left on a key a new user can reuse.
+    expect($preview->manualInstructions)->toBe(0)
+        ->and($second->manualInstructions)->toBe(0)
+        ->and(User::query()->whereKey($userId)->exists())->toBeFalse()
+        ->and(DB::table('model_has_roles')->where('model_id', $userId)->where('role_id', $role->getKey())->exists())->toBeFalse();
+});
+
+it('resets the permission cache when a rollback without model events deletes a role the import created', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    Role::findOrCreate('imported-editor')->givePermissionTo(Permission::findOrCreate('rollback.fixture.cached'));
+    $role = Role::query()->where('name', 'imported-editor')->sole();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($role, $session)]);
+    $registrar = resolve(PermissionRegistrar::class);
+    $cachedRoles = static function () use ($registrar): array {
+        $permission = $registrar->getPermissions(['name' => 'rollback.fixture.cached'])->first();
+
+        return $permission instanceof Permission ? $permission->roles->pluck('name')->all() : [];
+    };
+    expect($cachedRoles())->toBe(['imported-editor']);
+
+    // A signed in-place rollback deletes without model events, so the role model never resets the cache itself.
+    $result = Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
+
+    // Left cached, the permission would still name the deleted role until something else reset the cache.
+    expect($result->deleted)->toBe(1)->and(Role::query()->where('name', 'imported-editor')->exists())->toBeFalse()
+        ->and($cachedRoles())->toBe([]);
+});
+
+it('resets the permission cache even when a step after the commit fails', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    Role::findOrCreate('imported-reviewer')->givePermissionTo(Permission::findOrCreate('rollback.fixture.reviewed'));
+    $role = Role::query()->where('name', 'imported-reviewer')->sole();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($role, $session)]);
+    $registrar = resolve(PermissionRegistrar::class);
+    $cachedRoles = static function () use ($registrar): array {
+        $permission = $registrar->getPermissions(['name' => 'rollback.fixture.reviewed'])->first();
+
+        return $permission instanceof Permission ? $permission->roles->pluck('name')->all() : [];
+    };
+    expect($cachedRoles())->toBe(['imported-reviewer']);
+    // The action is final, so it cannot be mocked; `run()` resolves it from the container, so a stand-in replaces it.
+    app()->instance(InvalidateRollbackCachesAction::class, new class
+    {
+        /** @param list<int> $siteIds */
+        public function handle(array $siteIds, bool $everySite = false): int
+        {
+            throw new RuntimeException('The page cache store is down.');
+        }
+    });
+
+    // The rollback has committed when the page cache step fails; the permission cache must not wait on it.
+    expect(static fn (): RollbackExecutionResultData => Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor)))
+        ->toThrow(RuntimeException::class, 'The page cache store is down.');
+    expect(Role::query()->where('name', 'imported-reviewer')->exists())->toBeFalse()->and($cachedRoles())->toBe([]);
+});
+
+it('flags a kept super administrator grant even when the role name is configured as null', function (): void {
+    config(['capell.roles.super_admin' => null, 'filament-shield.super_admin.name' => null]);
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('super_admin');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+
+    $report = CreateDatabaseRollbackReportAction::run($session, [], [migrationAssistantRolePair($role, $user)]);
+
+    // The role holds no permission row, so only its name marks it; a null setting must fall back to `super_admin`.
+    expect($report->manual_instructions)->toContain('Review this first: role ' . migrationAssistantRollbackModelKey(Role::query()->where('name', 'super_admin')->sole()) . ' (super_admin)');
+});
+
+it('looks a role up by its own key, so a role keyed by uuid is not flagged on a failed lookup', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    Role::findOrCreate('uuid-reader');
+    Schema::table('roles', static function (Illuminate\Database\Schema\Blueprint $table): void {
+        $table->string('uuid')->nullable();
+    });
+    DB::table('roles')->where('name', 'uuid-reader')->update(['uuid' => 'role-uuid-reader']);
+    $uuidRole = new class extends Role
+    {
+        public $incrementing = false;
+
+        protected $primaryKey = 'uuid';
+
+        protected $keyType = 'string';
+    };
+    config(['permission.models.role' => $uuidRole::class]);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+
+    $report = CreateDatabaseRollbackReportAction::run($session, [], [['role_id' => 'role-uuid-reader', 'model_type' => $user->getMorphClass(), 'model_id' => migrationAssistantRollbackModelKey($user)]]);
+
+    // A role holding no permission gives no admin access; looked up by `id`, it would be unreadable and flagged.
+    expect($report->manual_instructions)->toContain('Role role-uuid-reader on ')->not->toContain('Review this first');
+});
+
+it('removes a grant whose source mapping changed when the rollback deletes the user it was granted to', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('remapped-orphan-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $pair = migrationAssistantRolePair($role, $user);
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', 'ImportedRoleAssignment', json_encode($pair, JSON_THROW_ON_ERROR));
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($user, $session)], [[...$pair, 'mapping' => $mapping]]);
+    DB::table('import_source_keys')->where('id', $mapping['id'])->update(['source_checksum' => hash('sha256', 'a later import')]);
+    $userId = $user->getKey();
+
+    $preview = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
+    $result = Model::withoutEvents(static fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor));
+
+    // A later import claims the grant, but its user is gone: left behind, it would pass the role to a reused key.
+    expect($preview->manualInstructions)->toBe(0)
+        ->and($result->manualInstructions)->toBe(0)
+        ->and(User::query()->whereKey($userId)->exists())->toBeFalse()
+        ->and(DB::table('model_has_roles')->where('model_id', $userId)->where('role_id', $role->getKey())->exists())->toBeFalse();
+});
+
+it('lists a kept grant that gives admin access before every other manual step', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $reader = Role::findOrCreate('plain-reader');
+    $editor = Role::findOrCreate('content-editor');
+    $editor->givePermissionTo(Permission::findOrCreate('ViewAny:Page'));
+    $super = Role::query()->where('name', 'super_admin')->sole();
+    [$superKey, $editorKey, $readerKey] = array_map(static fn (string $name): int|string => migrationAssistantRollbackModelKey(Role::query()->where('name', $name)->sole()), ['super_admin', 'content-editor', 'plain-reader']);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+
+    $report = CreateDatabaseRollbackReportAction::run($session, [], [migrationAssistantRolePair($reader, $user), migrationAssistantRolePair($super, $user), migrationAssistantRolePair($editor, $user)], ['Restore the imported redirect by hand.']);
+    // The general note and the heading come first, then one line per step.
+    $steps = array_slice(explode("\n", $report->manual_instructions), 2);
+
+    // The super administrator and a role holding an admin permission come before every other step, named as such.
+    expect($steps)->toHaveCount(4)
+        ->and($steps[0])->toStartWith('Review this first: role ' . $superKey . ' (super_admin) gives admin access')
+        ->and($steps[1])->toStartWith('Review this first: role ' . $editorKey . ' (content-editor) gives admin access')
+        ->and($steps[2])->toBe('Restore the imported redirect by hand.')
+        ->and($steps[3])->toStartWith('Role ' . $readerKey . ' on ')
+        ->and(data_get($report->summary, 'manual_instructions'))->toBe(4);
 });
 
 it('soft-deletes instead of purging a created row that something added after the import still references', function (): void {
@@ -762,11 +1004,13 @@ it('marks the cached URLs of the rolled-back site stale', function (): void {
     foreach (['2026_05_10_190854_01_create_cached_model_urls_table.php', '2026_05_14_000001_create_stale_cached_urls_table.php', '2026_06_07_000001_add_telemetry_to_cached_model_urls_table.php'] as $migration) {
         (require __DIR__ . '/../../../../html-cache/database/migrations/' . $migration)->up();
     }
+
     $page = Page::factory()->create();
     $other = Site::factory()->create();
     foreach ([$page->site_id, $other->id] as $siteId) {
         DB::table('cached_model_urls')->insert(['url' => '/c-' . $siteId, 'url_hash' => hash('sha256', '/c-' . $siteId), 'path' => '/c-' . $siteId, 'site_id' => $siteId, 'cacheable_type' => $page->getMorphClass(), 'cacheable_id' => $page->id, 'created_at' => now(), 'updated_at' => now()]);
     }
+
     $report = migrationAssistantRollbackReport($page, $actor);
 
     ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
@@ -784,11 +1028,13 @@ it('marks every cached site stale when a rollback removes a global setting', fun
     foreach (['2026_05_10_190854_01_create_cached_model_urls_table.php', '2026_05_14_000001_create_stale_cached_urls_table.php', '2026_06_07_000001_add_telemetry_to_cached_model_urls_table.php'] as $migration) {
         (require __DIR__ . '/../../../../html-cache/database/migrations/' . $migration)->up();
     }
+
     $page = Page::factory()->create();
     $other = Site::factory()->create();
     foreach ([$page->site_id, $other->id] as $siteId) {
         DB::table('cached_model_urls')->insert(['url' => '/c-' . $siteId, 'url_hash' => hash('sha256', '/c-' . $siteId), 'path' => '/c-' . $siteId, 'site_id' => $siteId, 'cacheable_type' => $page->getMorphClass(), 'cacheable_id' => $page->id, 'created_at' => now(), 'updated_at' => now()]);
     }
+
     // A URL cached without a site still renders the global setting.
     DB::table('cached_model_urls')->insert(['url' => '/c-global', 'url_hash' => hash('sha256', '/c-global'), 'path' => '/c-global', 'site_id' => null, 'cacheable_type' => $page->getMorphClass(), 'cacheable_id' => $page->id, 'created_at' => now(), 'updated_at' => now()]);
     $setting = SettingsProperty::query()->create(['group' => 'test', 'name' => 'global_rollback', 'payload' => '"imported"', 'locked' => false]);
@@ -872,4 +1118,314 @@ it('reports a failed deletion while recovering the other recorded creations', fu
         'session' => $session->uuid, '--actor' => $actor->getKey(), '--json' => true,
     ]);
     expect($exit)->toBe(1);
+});
+
+/**
+ * A source key row as an in-place importer writes it, with the mapping shape a rollback entry carries.
+ *
+ * @return array{id: int, target_class: string, target_id: string, source_checksum: string, target_checksum: string, previous_source_checksum: null, previous_target_checksum: null}
+ */
+function migrationAssistantInsertedMapping(ImportSession $session, string $entity, string $targetClass, string $targetId): array
+{
+    $mapping = ['target_class' => $targetClass, 'target_id' => $targetId, 'source_checksum' => hash('sha256', 'source:' . $targetId), 'target_checksum' => hash('sha256', 'target:' . $targetId)];
+    $id = DB::table('import_source_keys')->insertGetId([
+        'site_scope' => 'global', 'source_environment' => $session->source_environment, 'entity_type' => $entity,
+        'source_key_hash' => hash('sha256', $entity . ':' . $targetId), ...$mapping, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+
+    return ['id' => $id, ...$mapping, 'previous_source_checksum' => null, 'previous_target_checksum' => null];
+}
+
+it('keeps a journalled role grant but removes the source mapping it was imported under', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('imported-super-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $pair = migrationAssistantRolePair($role, $user);
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', 'ImportedRoleAssignment', json_encode($pair, JSON_THROW_ON_ERROR));
+
+    $report = CreateDatabaseRollbackReportAction::run($session, [], [[...$pair, 'mapping' => $mapping]]);
+    $result = ExecuteImportRollbackAction::run($report, actor: $actor);
+
+    // The mapping is the import's own, so it goes; the grant stays for the operator, who may have made it again by hand.
+    expect($result->rejected)->toBeFalse()->and($result->deleted)->toBe(0)->and($result->manualInstructions)->toBe(1)
+        ->and($user->fresh()?->hasRole('imported-super-role'))->toBeTrue()
+        ->and(DB::table('import_source_keys')->where('id', $mapping['id'])->exists())->toBeFalse();
+});
+
+it('keeps a role assignment whose source mapping changed after the import', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('remapped-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $pair = migrationAssistantRolePair($role, $user);
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', 'ImportedRoleAssignment', json_encode($pair, JSON_THROW_ON_ERROR));
+    $report = CreateDatabaseRollbackReportAction::run($session, [], [[...$pair, 'mapping' => $mapping]]);
+    DB::table('import_source_keys')->where('id', $mapping['id'])->update(['source_checksum' => hash('sha256', 'a later import')]);
+
+    $result = ExecuteImportRollbackAction::run($report, actor: $actor);
+
+    expect($result->deleted)->toBe(0)->and($result->skipped[0]['reason'] ?? null)->toBe('mapping_changed')
+        ->and($user->fresh()?->hasRole('remapped-role'))->toBeTrue();
+});
+
+it('refuses a role assignment mapping that belongs to another session scope', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('foreign-mapped-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $pair = migrationAssistantRolePair($role, $user);
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', 'ImportedRoleAssignment', json_encode($pair, JSON_THROW_ON_ERROR));
+    DB::table('import_source_keys')->where('id', $mapping['id'])->update(['source_environment' => 'another-source']);
+
+    expect(fn (): ImportRollbackReport => CreateDatabaseRollbackReportAction::run($session, [], [[...$pair, 'mapping' => $mapping]]))
+        ->toThrow(LogicException::class, 'does not match the session');
+});
+
+it('restores an adopted row from its before-image and removes the mapping the adoption created', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $target = User::factory()->create(['name' => 'Migration default']);
+    $before = $target->getAttributes();
+    $target->forceFill(['name' => 'Imported'])->save();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $key = migrationAssistantRollbackModelKey($target);
+    // An adoption takes over a row that already existed, so its mapping has no previous checksums to restore.
+    $mapping = migrationAssistantInsertedMapping($session, 'adopted_setting', User::class, (string) $key);
+    $adopted = new SourceKeyImportResult('updated', $key, $before, $mapping);
+
+    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($target->fresh(), $before, $adopted)]);
+    $result = ExecuteImportRollbackAction::run($report, actor: $actor);
+
+    expect($result->rejected)->toBeFalse()->and($result->restored)->toBe(1)->and($result->skipped)->toBe([])
+        ->and($target->refresh()->name)->toBe('Migration default')
+        ->and(DB::table('import_source_keys')->where('id', $mapping['id'])->exists())->toBeFalse();
+});
+
+it('rejects an updated entry whose mapping names only one previous checksum', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $target = User::factory()->create(['name' => 'Before']);
+    $before = $target->getAttributes();
+    $target->forceFill(['name' => 'Imported'])->save();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $key = migrationAssistantRollbackModelKey($target);
+    $mapping = array_replace(migrationAssistantInsertedMapping($session, 'user', User::class, (string) $key), ['previous_source_checksum' => hash('sha256', 'half')]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($target->fresh(), $before, new SourceKeyImportResult('updated', $key, $before, $mapping))]);
+
+    expect(ExecuteImportRollbackAction::run($report, actor: $actor)->rejected)->toBeTrue()
+        ->and($target->refresh()->name)->toBe('Imported');
+});
+
+it('reports how many manual instructions a rollback leaves, in the result and the JSON output', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $page = Page::factory()->create();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($page, $session)], [], [
+        'Remove the permission row {"role_id":1,"permission_id":2} from role_has_permissions.',
+        'Remove the permission row {"role_id":1,"permission_id":3} from role_has_permissions.',
+    ]);
+
+    expect(data_get($report->summary, 'manual_instructions'))->toBe(2)
+        ->and((string) $report->manual_instructions)->toContain('"permission_id":3');
+
+    $dryRun = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
+    expect($dryRun->manualInstructions)->toBe(2);
+
+    // A rollback that removed every row it could still leaves the operator steps, so `rejected: false` is not "complete".
+    $exit = Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), '--json' => true]);
+    $output = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+
+    // The import is not fully reversed, so a script checking only for success must not read the run as done.
+    expect($exit)->toBe(ExecuteMigrationAssistantRollbackCommand::MANUAL_STEPS_REMAIN)
+        ->and(data_get($output, 'rejected'))->toBeFalse()
+        ->and(data_get($output, 'deleted'))->toBe(1)
+        ->and(data_get($output, 'manualInstructions'))->toBe(2);
+});
+
+it('reports no manual instructions for a report that has none', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $page = Page::factory()->create();
+    $report = migrationAssistantRollbackReport($page, $actor);
+
+    expect(ExecuteImportRollbackAction::run($report, actor: $actor)->manualInstructions)->toBe(0);
+});
+
+it('warns an operator reading the command output that manual steps remain after the rollback', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $page = Page::factory()->create();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($page, $session)], [], ['Remove the permission row by hand.']);
+
+    // A dry run changes nothing, so it succeeds; the real run leaves the step and says so in its exit code.
+    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), '--dry-run' => true]))->toBe(0);
+
+    $exit = Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]);
+
+    expect($exit)->toBe(ExecuteMigrationAssistantRollbackCommand::MANUAL_STEPS_REMAIN)
+        ->and(Artisan::output())->toContain('cannot undo 1 change(s)');
+});
+
+it('refuses a role assignment whose mapping names a different assignment', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $other = User::factory()->create();
+    $role = Role::findOrCreate('mismatched-role');
+    $user->assignRole($role);
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    // The mapping was imported for another user's assignment, so signing it with this pair would remove the wrong source key.
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', 'ImportedRoleAssignment', json_encode(migrationAssistantRolePair($role, $other), JSON_THROW_ON_ERROR));
+
+    expect(fn (): ImportRollbackReport => CreateDatabaseRollbackReportAction::run($session, [], [[...migrationAssistantRolePair($role, $user), 'mapping' => $mapping]]))
+        ->toThrow(LogicException::class, 'does not match the assignment');
+});
+
+it('recounts at rollback the manual steps whose rows are still there', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $page = Page::factory()->create();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    $role = Role::query()->create(['name' => 'manual-recount', 'guard_name' => 'web']);
+    $kept = Permission::query()->create(['name' => 'manual.kept', 'guard_name' => 'web']);
+    $removed = Permission::query()->create(['name' => 'manual.removed', 'guard_name' => 'web']);
+    $role->givePermissionTo([$kept, $removed]);
+    $table = config()->string('permission.table_names.role_has_permissions');
+    $step = static fn (Permission $permission): array => ['instruction' => 'Remove ' . $permission->name . ' from the role.', 'table' => $table, 'row' => ['role_id' => migrationAssistantRollbackModelKey($role), 'permission_id' => migrationAssistantRollbackModelKey($permission)]];
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($page, $session)], [], [$step($kept), $step($removed), 'A step that names no row.']);
+    expect(data_get($report->summary, 'manual_instructions'))->toBe(3);
+
+    // A row removed after the report was written, by an operator or by a cascade from the rollback's own deletions, no
+    // longer needs a manual step; a step that names no row always does.
+    $role->revokePermissionTo($removed);
+    $result = ExecuteImportRollbackAction::run($report, actor: $actor);
+
+    expect($result->rejected)->toBeFalse()
+        ->and($result->manualInstructions)->toBe(2)
+        ->and(data_get($report->refresh()->summary, 'rollback_execution.manual_remaining'))->toBe(2);
+});
+
+it('counts a manual step whose table was dropped after the import instead of aborting the rollback', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $page = Page::factory()->create();
+    $session = ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
+    ]);
+    Schema::create('manual_step_dropped', static function (Illuminate\Database\Schema\Blueprint $table): void {
+        $table->id();
+    });
+    $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($page, $session)], [], [['instruction' => 'Remove the row.', 'table' => 'manual_step_dropped', 'row' => ['id' => 1]]]);
+    Schema::drop('manual_step_dropped');
+
+    $result = ExecuteImportRollbackAction::run($report, actor: $actor);
+
+    expect($result->rejected)->toBeFalse()
+        ->and($result->deleted)->toBe(1)
+        ->and($result->manualInstructions)->toBe(1)
+        ->and(Page::query()->whereKey($page->getKey())->exists())->toBeFalse();
+});
+
+/** @param array<class-string<Model>, string> $targets */
+function migrationAssistantInPlaceSession(User $actor, array $targets, string $executionMode): ImportSession
+{
+    // A settings plan may only read its source settings table; a dedicated plan reads the tables it names.
+    $source = $executionMode === 'dedicated-process' ? 'in_place_guard_source' : 'settings';
+    if (! Schema::hasTable($source)) {
+        Schema::create($source, static function (Illuminate\Database\Schema\Blueprint $table): void {
+            $table->id();
+        });
+    }
+
+    $connection = DB::getDefaultConnection();
+    $plan = new DatabaseImportWritePlan($connection, $connection, $connection, [DB::connection()->getTablePrefix() . $source], $targets, ['local' => 'local'], [$source], ['database.default'], str_repeat('0', 64), $executionMode);
+
+    return ImportSession::query()->create([
+        'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::SiteImport, 'status' => ImportSessionStatus::Completed,
+        'source_environment' => 'fixture', 'executed_at' => now(),
+        'manifest' => DatabaseSourceManifest::preview($connection, [$source], 'in-place-guard', $plan)->toArray(),
+    ]);
+}
+
+it('refuses to journal an in-place role assignment unless its table is a planned target of a dedicated process', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $role = Role::findOrCreate('in-place-journal-guard');
+    $prefix = DB::connection()->getTablePrefix();
+    $roleTable = $prefix . RollbackProvenance::rolePairColumns()['table'];
+
+    // A dedicated plan that never planned the role table, and a settings plan that did: neither may sign the assignment.
+    foreach ([['dedicated-process', [Page::class => $prefix . 'pages']], ['explicit-profiles', [User::class => $roleTable]]] as [$mode, $targets]) {
+        $user = User::factory()->create();
+        $user->assignRole($role);
+        $session = migrationAssistantInPlaceSession($actor, $targets, $mode);
+        $mapping = migrationAssistantInsertedMapping($session, 'user_role', User::class, json_encode(migrationAssistantRolePair($role, $user), JSON_THROW_ON_ERROR));
+
+        expect(fn (): ImportRollbackReport => CreateDatabaseRollbackReportAction::run($session, [], [[...migrationAssistantRolePair($role, $user), 'mapping' => $mapping]]))
+            ->toThrow(LogicException::class, 'can only be journalled when their table is a planned target of a dedicated process');
+    }
+});
+
+it('refuses to remove a signed in-place role assignment whose table is outside the plan', function (): void {
+    $actor = migrationAssistantRollbackActor();
+    $user = User::factory()->create();
+    $role = Role::findOrCreate('in-place-execute-guard');
+    $user->assignRole($role);
+    $session = migrationAssistantInPlaceSession($actor, [Page::class => DB::connection()->getTablePrefix() . 'pages'], 'dedicated-process');
+    $pair = migrationAssistantRolePair($role, $user);
+    $mapping = migrationAssistantInsertedMapping($session, 'user_role', User::class, json_encode($pair, JSON_THROW_ON_ERROR));
+    // Signed directly: the report action already refuses this plan, so only the executor's own check stands here.
+    $uuid = (string) Str::uuid();
+    $provenance = [
+        'version' => 2, 'report_uuid' => $uuid, 'session_uuid' => $session->uuid, 'session_user_id' => $session->user_id,
+        'executed_at' => now()->utc()->format('Y-m-d\\TH:i:s.u\\Z'),
+        'entries' => [RollbackProvenance::rolePairEntry($pair['role_id'], $pair['model_type'], $pair['model_id'], null, $mapping)],
+        'write_plan' => data_get($session->manifest, 'write_plan'),
+    ];
+    $report = new ImportRollbackReport(['uuid' => $uuid, 'import_session_id' => $session->getKey(), 'user_id' => $session->user_id, 'created_models' => [], 'summary' => [], 'manual_instructions' => '', 'executed_at' => now()]);
+    $report->forceFill(['before_images' => [null], 'provenance' => $provenance, 'provenance_signature' => RollbackProvenance::sign($provenance)])->save();
+    // SQLite cannot prove a restricted MariaDB writer, so the guard and the in-place actor check pass straight through.
+    app()->instance(DatabaseImportWriteGuard::class, new class
+    {
+        public function handle(DatabaseImportWritePlan $plan, Closure $callback): mixed
+        {
+            return $callback();
+        }
+    });
+    app()->instance(AuthorizeInPlaceRollbackActorAction::class, new class
+    {
+        public function handle(string $reader, Model $actor): bool
+        {
+            return true;
+        }
+    });
+
+    expect(fn (): RollbackExecutionResultData => ExecuteImportRollbackAction::run($report, actor: $actor))
+        ->toThrow(ImportRefusedException::class, 'outside its original target plan')
+        ->and($user->fresh()?->hasRole($role))->toBeTrue();
 });

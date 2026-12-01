@@ -59,6 +59,7 @@ return [
         'rejected' => 'Rollback execution was rejected because its provenance or actor authorisation is invalid.',
         'delete_failed' => 'Some records could not be removed and were kept. Ask an authorised administrator to review the rollback report and application log before manual recovery.',
         'summary' => 'Imported records matched: :matched. Deleted: :deleted. Restored: :restored. Skipped: :skipped.',
+        'manual_remaining' => 'The rollback cannot undo :count change(s) this import made. Undo them by hand as the report describes: run `php artisan migration-assistant:rollback-report :session` to read the instructions.',
         'not_dedicated' => 'This import did not run in a dedicated process, so roll it back without --dedicated.',
         'dedicated_refused' => 'The dedicated rollback process was not started, and nothing was changed: :cause',
     ],

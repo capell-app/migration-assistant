@@ -10,6 +10,7 @@ final class RollbackExecutionResultData extends Data
 {
     /**
      * @param  list<array{type: string, id: int|string, reason: string}>  $skipped
+     * @param  int  $manualInstructions  changes the import made that this rollback cannot undo; the report's recovery instructions list them
      */
     public function __construct(
         public int $matched,
@@ -18,6 +19,7 @@ final class RollbackExecutionResultData extends Data
         public bool $dryRun,
         public bool $rejected = false,
         public int $restored = 0,
+        public int $manualInstructions = 0,
     ) {}
 
     public function hasFailures(): bool

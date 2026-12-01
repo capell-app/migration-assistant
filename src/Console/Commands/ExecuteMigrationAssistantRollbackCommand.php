@@ -6,6 +6,7 @@ namespace Capell\MigrationAssistant\Console\Commands;
 
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Actions\RunDedicatedImportProcessAction;
+use Capell\MigrationAssistant\Data\RollbackExecutionResultData;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
@@ -19,6 +20,12 @@ use Symfony\Component\Process\Process;
 
 final class ExecuteMigrationAssistantRollbackCommand extends Command
 {
+    /**
+     * The rollback ran without failures, but changes it cannot undo remain, so the import is not fully reversed until an
+     * operator follows the report's manual instructions. A script checking only for success must not read this as done.
+     */
+    public const int MANUAL_STEPS_REMAIN = 3;
+
     protected $signature = 'migration-assistant:rollback-execute
         {session : Import session ID or UUID}
         {--actor= : Authenticated user ID to authorize and audit the rollback}
@@ -64,7 +71,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         if ((bool) $this->option('json')) {
             $this->line(json_encode($result->toArray(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
 
-            return $result->hasFailures() ? self::FAILURE : self::SUCCESS;
+            return $this->exitCode($result);
         }
 
         if ($result->rejected) {
@@ -84,13 +91,30 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             $this->components->warn((string) __('migration-assistant::commands.rollback_execute.dry_run'));
         }
 
+        if ($result->manualInstructions > 0) {
+            $this->components->warn((string) __('migration-assistant::commands.rollback_execute.manual_remaining', [
+                'count' => $result->manualInstructions,
+                'session' => $sessionIdentifier,
+            ]));
+        }
+
         if ($result->hasFailures()) {
             $this->components->error((string) __('migration-assistant::commands.rollback_execute.delete_failed'));
 
             return self::FAILURE;
         }
 
-        return self::SUCCESS;
+        return $this->exitCode($result);
+    }
+
+    private function exitCode(RollbackExecutionResultData $result): int
+    {
+        if ($result->rejected || $result->hasFailures()) {
+            return self::FAILURE;
+        }
+
+        // A dry run changes nothing, so it succeeds; the count still tells the operator what the real run would leave.
+        return ! $result->dryRun && $result->manualInstructions > 0 ? self::MANUAL_STEPS_REMAIN : self::SUCCESS;
     }
 
     /** The child re-authorises the actor and re-checks the report; this process only chooses its recorded profiles. */
@@ -129,8 +153,8 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             return resolve(RunDedicatedImportProcessAction::class)->handle($inspector, $reader, $writer, $arguments, function (string $type, string $buffer): void {
                 $type === Process::ERR ? $this->getOutput()->getErrorStyle()->write($buffer) : $this->getOutput()->write($buffer);
             });
-        } catch (ImportRefusedException $exception) {
-            $this->components->error((string) __('migration-assistant::commands.rollback_execute.dedicated_refused', ['cause' => SafeFailureCause::describe($exception)]));
+        } catch (ImportRefusedException $importRefusedException) {
+            $this->components->error((string) __('migration-assistant::commands.rollback_execute.dedicated_refused', ['cause' => SafeFailureCause::describe($importRefusedException)]));
 
             return self::FAILURE;
         }

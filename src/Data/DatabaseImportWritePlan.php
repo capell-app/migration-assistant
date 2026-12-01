@@ -7,6 +7,7 @@ namespace Capell\MigrationAssistant\Data;
 use Capell\MigrationAssistant\Actions\InspectDatabaseImportWritePlanAction;
 use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
+use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +33,12 @@ final readonly class DatabaseImportWritePlan
         public array $configurationKeys,
         public string $proofDigest,
         public string $executionMode = 'explicit-profiles',
-    ) {}
+        public string $serverSeries = '10.11',
+    ) {
+        if (! in_array($serverSeries, InPlaceMariaDbSeries::SUPPORTED, true)) {
+            throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place write plan.');
+        }
+    }
 
     /** @param array<array-key, mixed> $data */
     public static function fromArray(array $data): self
@@ -45,7 +51,18 @@ final readonly class DatabaseImportWritePlan
         unset($data['execution_mode']);
         $keys = array_keys($data);
         sort($keys);
-        if ($keys !== ['capability', 'configuration_keys', 'logical_connection', 'proof_digest', 'read_tables', 'reader_connection', 'source_tables', 'storage', 'targets', 'version', 'writer_connection'] || $data['version'] !== 1 || $data['capability'] !== ($executionMode === 'dedicated-process' ? 'mariadb-10.11-dedicated-restricted-writer' : 'mariadb-10.11-settings-restricted-writer')) {
+        if ($keys !== ['capability', 'configuration_keys', 'logical_connection', 'proof_digest', 'read_tables', 'reader_connection', 'source_tables', 'storage', 'targets', 'version', 'writer_connection'] || $data['version'] !== 1 || ! is_string($data['capability'])) {
+            throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place write plan.');
+        }
+
+        $serverSeries = null;
+        foreach (InPlaceMariaDbSeries::SUPPORTED as $series) {
+            if ($data['capability'] === self::capability($series, $executionMode)) {
+                $serverSeries = $series;
+            }
+        }
+
+        if ($serverSeries === null) {
             throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place write plan.');
         }
 
@@ -73,13 +90,13 @@ final readonly class DatabaseImportWritePlan
 
         $storage = self::stringMap($data['storage']);
 
-        return new self($data['logical_connection'], $data['reader_connection'], $data['writer_connection'], $sourceTables, $targets, $storage, $readTables, $configurationKeys, $data['proof_digest'], $executionMode);
+        return new self($data['logical_connection'], $data['reader_connection'], $data['writer_connection'], $sourceTables, $targets, $storage, $readTables, $configurationKeys, $data['proof_digest'], $executionMode, $serverSeries);
     }
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
-        return ['version' => 1, 'capability' => $this->executionMode === 'dedicated-process' ? 'mariadb-10.11-dedicated-restricted-writer' : 'mariadb-10.11-settings-restricted-writer', 'logical_connection' => $this->logicalConnection, 'reader_connection' => $this->readerConnection, 'writer_connection' => $this->writerConnection, 'source_tables' => $this->sourceTables, 'targets' => $this->targets, 'storage' => $this->storage, 'read_tables' => $this->readTables, 'configuration_keys' => $this->configurationKeys, 'proof_digest' => $this->proofDigest, ...($this->executionMode === 'dedicated-process' ? ['execution_mode' => $this->executionMode] : [])];
+        return ['version' => 1, 'capability' => self::capability($this->serverSeries, $this->executionMode), 'logical_connection' => $this->logicalConnection, 'reader_connection' => $this->readerConnection, 'writer_connection' => $this->writerConnection, 'source_tables' => $this->sourceTables, 'targets' => $this->targets, 'storage' => $this->storage, 'read_tables' => $this->readTables, 'configuration_keys' => $this->configurationKeys, 'proof_digest' => $this->proofDigest, ...($this->executionMode === 'dedicated-process' ? ['execution_mode' => $this->executionMode] : [])];
     }
 
     public function digest(): string
@@ -130,6 +147,15 @@ final readonly class DatabaseImportWritePlan
     public function within(Closure $callback): mixed
     {
         return resolve(DatabaseImportWriteGuard::class)->handle($this, $callback);
+    }
+
+    /**
+     * The capability names the proven MariaDB series, so a 10.11 plan keeps its exact persisted bytes, digest and rollback
+     * signature, and a plan proven on another series never matches it.
+     */
+    private static function capability(string $serverSeries, string $executionMode): string
+    {
+        return 'mariadb-' . $serverSeries . '-' . ($executionMode === 'dedicated-process' ? 'dedicated' : 'settings') . '-restricted-writer';
     }
 
     /** @return list<string> */

@@ -10,6 +10,7 @@ use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Support\DatabaseServerIdentity;
 use Capell\MigrationAssistant\Support\DatabaseSourceIdentity;
+use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -43,16 +44,20 @@ final class InspectDatabaseImportWritePlanAction
         $writer = DB::connection($writerName);
         $physicalIdentity = resolve(AssertInPlaceDatabaseIdentityAction::class);
         $handles = $physicalIdentity->handle($inspector, $reader, $writer);
+        $series = [];
         foreach ([$inspector, $reader, $writer] as $connection) {
             if (! in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
-                throw InPlaceDatabaseRefusalReason::Unsupported->exception('In-place settings currently require MariaDB 10.11.');
+                throw InPlaceDatabaseRefusalReason::Unsupported->exception('In-place imports currently require MariaDB ' . InPlaceMariaDbSeries::label() . '.');
             }
 
-            $version = data_get($connection->selectOne('SELECT VERSION() AS version'), 'version');
-            if (! in_array($connection->getDriverName(), ['mysql', 'mariadb'], true) || ! is_string($version) || preg_match('/\A10\.11\.[0-9]+-MariaDB/', $version) !== 1 || $connection->getConfig('read') !== null || $connection->getConfig('write') !== null || (bool) data_get($connection->getConfig('options'), (string) PDO::ATTR_PERSISTENT, false)) {
-                throw new ImportRefusedException('In-place settings require MariaDB 10.11 without split or persistent connections.');
+            $series[] = InPlaceMariaDbSeries::fromVersion(data_get($connection->selectOne('SELECT VERSION() AS version'), 'version'));
+            if (end($series) === null || $connection->getConfig('read') !== null || $connection->getConfig('write') !== null || (bool) data_get($connection->getConfig('options'), (string) PDO::ATTR_PERSISTENT, false)) {
+                throw new ImportRefusedException('In-place imports require MariaDB ' . InPlaceMariaDbSeries::label() . ' without split or persistent connections.');
             }
         }
+
+        // Every profile must report the same proven series; the plan records it so a server upgrade changes the plan.
+        $serverSeries = InPlaceMariaDbSeries::agreed($series);
 
         if ($reader->getPdo() === $writer->getPdo() || $reader->getPdo() === $inspector->getPdo() || $writer->getPdo() === $inspector->getPdo()) {
             throw new ImportRefusedException('In-place data and metadata profiles require distinct PDO handles.');
@@ -164,7 +169,7 @@ final class InspectDatabaseImportWritePlanAction
 
         $physicalIdentity->assertPinned($handles, $inspector, $reader, $writer);
 
-        return new DatabaseImportWritePlan($logical, $readerName, $writerName, $sourceTables, $targets, $storage, $readTables, $configurationKeys, $digest, $executionMode);
+        return new DatabaseImportWritePlan($logical, $readerName, $writerName, $sourceTables, $targets, $storage, $readTables, $configurationKeys, $digest, $executionMode, $serverSeries);
     }
 
     private function assertReadOnlyInspector(Connection $inspector, Connection $reader): void

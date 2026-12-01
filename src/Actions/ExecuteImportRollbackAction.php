@@ -16,7 +16,10 @@ use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Capell\MigrationAssistant\Support\RollbackPurgeGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
@@ -49,6 +52,9 @@ final class ExecuteImportRollbackAction
 
     private bool $staleEverySite = false;
 
+    /** Whether this run removed a role grant or removed or restored a role or permission row, so the permission cache is stale. */
+    private bool $permissionsChanged = false;
+
     public function handle(
         ImportRollbackReport $report,
         ?Authenticatable $actor = null,
@@ -58,6 +64,13 @@ final class ExecuteImportRollbackAction
         $dedicated = is_array($provenance) && data_get($provenance, 'write_plan.execution_mode') === 'dedicated-process';
         try {
             $result = $this->execute($report, $actor, $dryRun);
+            // First, before any step below that can fail after the commit: a rollback without model events never fires
+            // the permission models' own cache reset, so the cached role and permission map would still name what the
+            // rollback removed until something else reset it.
+            if ($this->permissionsChanged && class_exists(PermissionRegistrar::class)) {
+                resolve(PermissionRegistrar::class)->forgetCachedPermissions();
+            }
+
             $staleSiteIds = $this->staleSiteIds;
 
             // Both run only after every guarded transaction has committed, so no worker can re-render from rows the
@@ -65,6 +78,7 @@ final class ExecuteImportRollbackAction
             if ($staleSiteIds !== null) {
                 InvalidateRollbackCachesAction::run($staleSiteIds, $this->staleEverySite);
             }
+
             $this->removePurgedMediaFiles($dedicated);
 
             return $result;
@@ -72,6 +86,7 @@ final class ExecuteImportRollbackAction
             $this->purgedMedia = [];
             $this->staleSiteIds = null;
             $this->staleEverySite = false;
+            $this->permissionsChanged = false;
         }
     }
 
@@ -102,6 +117,7 @@ final class ExecuteImportRollbackAction
         $everySite = false;
         $result = $connection->transaction(function () use ($report, $actor, $dryRun, &$siteIds, &$everySite, $connection, $plan): RollbackExecutionResultData {
             $actor = $this->freshActor($actor);
+            $manualRemaining = null;
             $reportKey = $this->scalarKey($report);
             $lockedReport = ImportRollbackReport::on($plan?->writerConnection)
                 ->with('importSession')
@@ -183,23 +199,51 @@ final class ExecuteImportRollbackAction
             $deletable = [];
             $missing = [];
             $pairs = [];
+            // Grants this run does not delete outright, removed only if the run deletes the user or role they connect.
+            $orphanCandidates = [];
             $softDeleted = [];
 
             foreach (array_reverse($entries, true) as $index => $entry) {
                 if ($version === 2 && in_array($index, $resolved, true)) {
+                    // An earlier run kept this grant and resolved it, but this run may now remove its user or role.
+                    if (($entry['type'] ?? null) === RollbackProvenance::ROLE_PAIR && $this->rolePairRow($connection, $entry, lock: true)) {
+                        $orphanCandidates[] = [$entry, $index];
+                    }
+
                     continue;
                 }
 
                 if (($entry['type'] ?? null) === RollbackProvenance::ROLE_PAIR) {
-                    if (! $this->rolePairRow($entry, lock: true)) {
-                        $missing[] = [$index, null];
+                    $pairMapping = $entry['mapping'];
+                    if ($plan instanceof DatabaseImportWritePlan) {
+                        // A signed in-place report names each planned table; an assignment outside it is never touched.
+                        $pairTable = $connection->getTablePrefix() . RollbackProvenance::rolePairColumns()['table'];
+                        $pairClass = is_array($pairMapping) ? ($pairMapping['target_class'] ?? null) : null;
+                        if ($plan->executionMode !== 'dedicated-process' || ! is_string($pairClass) || ($plan->targets[$pairClass] ?? null) !== $pairTable) {
+                            throw InPlaceDatabaseRefusalReason::Target->exception('The signed role assignment is outside its original target plan.');
+                        }
+                    }
+
+                    $pairPresent = $this->rolePairRow($connection, $entry, lock: true);
+                    // As for a model, a present assignment needs its source key unchanged; a removed one only an unchanged or absent key.
+                    if (is_array($pairMapping) && ! $this->mappingUnchanged($connection, $pairMapping, allowMissing: ! $pairPresent)) {
+                        $skipped[] = $this->skip($entry, 'mapping_changed');
+                        // Kept, as a later import now claims it, unless the rollback removes the user or role it connects.
+                        $orphanCandidates[] = [$entry, $index];
+
+                        continue;
+                    }
+
+                    $pairMappingId = is_array($pairMapping) ? $pairMapping['id'] : null;
+                    if (! $pairPresent) {
+                        $missing[] = [$index, $pairMappingId];
                         $skipped[] = $this->skip($entry, 'missing');
 
                         continue;
                     }
 
                     $matched++;
-                    $pairs[] = [$entry, $index];
+                    $pairs[] = [$entry, $index, $pairMappingId];
 
                     continue;
                 }
@@ -275,6 +319,8 @@ final class ExecuteImportRollbackAction
 
             $deleted = 0;
             $restored = 0;
+            // Signed grants the rollback's clean-up removes with their user or role, so a dry run counts what a real run leaves.
+            $leaving = [];
 
             if (! $dryRun) {
                 foreach ($missing as [$index, $mappingId]) {
@@ -285,14 +331,15 @@ final class ExecuteImportRollbackAction
                     $resolved[] = $index;
                 }
 
-                foreach ($pairs as [$entry, $index]) {
-                    $this->rolePairQuery($entry)->delete();
-                    $deleted++;
-                    $resolved[] = $index;
-                }
+                // A grant made again by hand after the import is identical to the imported one, and no revoke path can be
+                // watched completely (raw writes and relation syncs fire no event), so the rollback never deletes a grant:
+                // it removes only the source key the import created and leaves the grant as a manual step.
+                foreach ($pairs as [, $index, $pairMappingId]) {
+                    if ($pairMappingId !== null) {
+                        $connection->table(TableName::resolve('import_source_keys'))->where('id', $pairMappingId)->delete();
+                    }
 
-                if ($pairs !== [] && class_exists(PermissionRegistrar::class)) {
-                    resolve(PermissionRegistrar::class)->forgetCachedPermissions();
+                    $resolved[] = $index;
                 }
 
                 foreach ($deletable as [$model, $operation, $image, $mapping, $index]) {
@@ -314,6 +361,7 @@ final class ExecuteImportRollbackAction
                         }
 
                         $restored++;
+                        $this->notePermissionModel($model);
                     } else {
                         // A row the import created is purged, not soft-deleted, so its unique keys are free for a re-import.
                         $soft = in_array(SoftDeletes::class, class_uses_recursive($model), true);
@@ -333,6 +381,7 @@ final class ExecuteImportRollbackAction
                                 || (! $exception instanceof QueryException && ! $exception instanceof RuntimeException)) {
                                 throw $exception;
                             }
+
                             $entry = RollbackProvenance::entryFor($model);
                             $skipped[] = $this->skip($entry, 'delete_failed');
                             Log::warning('Import rollback could not delete a recorded creation.', [
@@ -342,6 +391,7 @@ final class ExecuteImportRollbackAction
 
                             continue;
                         }
+
                         if ($blocker !== null) {
                             $softDeleted[] = ['type' => RollbackProvenance::entryFor($model)['type'], 'id' => $this->scalarKey($model), 'reason' => 'has_references:' . $blocker];
                         }
@@ -352,6 +402,7 @@ final class ExecuteImportRollbackAction
                         }
 
                         $deleted++;
+                        $this->notePermissionModel($model);
                     }
 
                     if ($version === 2) {
@@ -359,7 +410,9 @@ final class ExecuteImportRollbackAction
                     }
 
                     if (is_array($mapping)) {
-                        if ($operation === 'created') {
+                        // An adopted row was updated by the import, but its source key is the import's own: with no
+                        // earlier checksums to restore, the key goes, so a re-import adopts the restored row again.
+                        if ($operation === 'created' || ($mapping['previous_source_checksum'] === null && $mapping['previous_target_checksum'] === null)) {
                             $connection->table(TableName::resolve('import_source_keys'))->where('id', $mapping['id'])->delete();
                         } else {
                             $connection->table(TableName::resolve('import_source_keys'))->where('id', $mapping['id'])->update([
@@ -371,9 +424,28 @@ final class ExecuteImportRollbackAction
                     }
                 }
 
+                // A grant whose user or role this rollback deleted can no longer be anyone's: left behind, its keys could
+                // pass a privilege to whatever row reuses them. A rollback without model events never detaches it otherwise.
+                foreach ($pairs as [$entry]) {
+                    if ($this->rolePairHoldersRemain($connection, $entry)) {
+                        $skipped[] = $this->skip($entry, 'grant_kept');
+                    } elseif ($this->rolePairQuery($connection, $entry)->delete() > 0) {
+                        $deleted++;
+                        $this->permissionsChanged = true;
+                    }
+                }
+
+                foreach ($orphanCandidates as [$entry]) {
+                    if (! $this->rolePairHoldersRemain($connection, $entry) && $this->rolePairQuery($connection, $entry)->delete() > 0) {
+                        $deleted++;
+                        $this->permissionsChanged = true;
+                    }
+                }
+
                 sort($resolved);
                 $summary['rollback_execution'] = [
                     'deleted' => $deleted,
+                    'manual_remaining' => $manualRemaining = $this->remainingManualSteps($lockedReport, $provenance, $connection, $plan),
                     'restored' => $restored,
                     'executed_at' => now()->toISOString(),
                     'matched' => $matched,
@@ -385,6 +457,23 @@ final class ExecuteImportRollbackAction
                 ];
 
                 $lockedReport->forceFill(['summary' => $summary])->save();
+            } else {
+                // A dry run deletes nothing, so it predicts the users and roles the real run removes and leaves out the
+                // grants its clean-up would take with them.
+                $removed = $this->holdersRemoved($deletable);
+                foreach ($pairs as [$entry, $index]) {
+                    if ($this->rolePairHoldersRemain($connection, $entry, $removed)) {
+                        $skipped[] = $this->skip($entry, 'grant_kept');
+                    } else {
+                        $leaving[$index] = true;
+                    }
+                }
+
+                foreach ($orphanCandidates as [$entry, $index]) {
+                    if (! $this->rolePairHoldersRemain($connection, $entry, $removed)) {
+                        $leaving[$index] = true;
+                    }
+                }
             }
 
             $result = new RollbackExecutionResultData(
@@ -393,6 +482,7 @@ final class ExecuteImportRollbackAction
                 skipped: $skipped,
                 dryRun: $dryRun,
                 restored: $restored,
+                manualInstructions: $manualRemaining ?? $this->remainingManualSteps($lockedReport, $provenance, $connection, $plan, $leaving),
             );
 
             $this->audit($lockedReport, $actor, $result, $skipped === [] ? 'completed' : 'completed_with_skips');
@@ -461,6 +551,7 @@ final class ExecuteImportRollbackAction
                 'session_uuid',
                 'version',
                 ...(array_key_exists('write_plan', $provenance) ? ['write_plan'] : []),
+                ...(array_key_exists('manual', $provenance) ? ['manual'] : []),
             ])
             && in_array($provenance['version'] ?? null, [1, 2], true)
             && ($provenance['report_uuid'] ?? null) === $report->uuid
@@ -508,19 +599,21 @@ final class ExecuteImportRollbackAction
 
         $teamId = $entry['team_id'] ?? null;
 
+        $mapping = $entry['mapping'] ?? null;
+
         return $this->hasExactKeys($entry, ['after_hash', 'before_hash', 'id', 'mapping', 'model_id', 'model_type', 'operation', 'role_id', 'site_id', 'team_id', 'type'])
             && (is_int($roleId) || is_string($roleId)) && is_string($modelType) && $modelType !== '' && (is_int($modelId) || is_string($modelId))
             && ($teamId === null || is_int($teamId) || is_string($teamId))
-            && $entry === RollbackProvenance::rolePairEntry($roleId, $modelType, $modelId, $teamId);
+            && $this->validMapping($mapping, 'created')
+            && $entry === RollbackProvenance::rolePairEntry($roleId, $modelType, $modelId, $teamId, is_array($mapping) ? $mapping : null);
     }
 
     /**
      * @param  array<array-key, mixed>  $entry
      */
-    private function rolePairRow(array $entry, bool $lock): bool
+    private function rolePairRow(ConnectionInterface $connection, array $entry, bool $lock): bool
     {
-        RollbackProvenance::rolePairColumns();
-        $query = $this->rolePairQuery($entry);
+        $query = $this->rolePairQuery($connection, $entry);
         if ($lock) {
             $query->lockForUpdate();
         }
@@ -534,10 +627,10 @@ final class ExecuteImportRollbackAction
      *
      * @param  array<array-key, mixed>  $entry
      */
-    private function rolePairQuery(array $entry): Builder
+    private function rolePairQuery(ConnectionInterface $connection, array $entry): Builder
     {
         $columns = RollbackProvenance::rolePairColumns();
-        $query = DB::table($columns['table'])->where($columns['role'], $entry['role_id'])->where('model_type', $entry['model_type'])->where($columns['model'], $entry['model_id']);
+        $query = $connection->table($columns['table'])->where($columns['role'], $entry['role_id'])->where('model_type', $entry['model_type'])->where($columns['model'], $entry['model_id']);
         $teamColumn = $columns['team'];
         if ($teamColumn === null && ($entry['team_id'] ?? null) !== null) {
             $teamColumn = is_string(config('permission.column_names.team_foreign_key')) ? config('permission.column_names.team_foreign_key') : 'team_id';
@@ -548,6 +641,82 @@ final class ExecuteImportRollbackAction
         }
 
         return $query;
+    }
+
+    /**
+     * Whether the user and role a journalled grant connects still exist. A holder whose class or table cannot be
+     * resolved counts as present, so the grant is kept rather than deleted on a guess.
+     *
+     * @param  array<array-key, mixed>  $entry
+     * @param  array<string, true>  $removed  holders a dry run predicts the real run deletes, keyed by table and key
+     */
+    private function rolePairHoldersRemain(Connection $connection, array $entry, array $removed = []): bool
+    {
+        $modelType = $entry['model_type'] ?? null;
+        $modelClass = is_string($modelType) ? (Relation::getMorphedModel($modelType) ?? $modelType) : null;
+        $roleClass = config('permission.models.role');
+        foreach ([[$modelClass, $entry['model_id'] ?? null], [$roleClass, $entry['role_id'] ?? null]] as [$class, $key]) {
+            if (! is_string($class) || ! is_a($class, Model::class, true) || (! is_int($key) && ! is_string($key))) {
+                continue;
+            }
+
+            $holder = new $class;
+            if (isset($removed[$holder->getTable() . "\0" . $key])) {
+                return false;
+            }
+
+            // Checked first: on PostgreSQL a failed query, even one caught here, aborts the rollback's transaction.
+            $schema = $connection->getSchemaBuilder();
+            if (! $schema->hasTable($holder->getTable()) || ! $schema->hasColumn($holder->getTable(), $holder->getKeyName())) {
+                continue;
+            }
+
+            try {
+                if (! $connection->table($holder->getTable())->where($holder->getKeyName(), $key)->exists()) {
+                    return false;
+                }
+            } catch (QueryException) {
+                continue;
+            }
+        }
+
+        return true;
+    }
+
+    private function notePermissionModel(Model $model): void
+    {
+        foreach (['role', 'permission'] as $name) {
+            $class = config('permission.models.' . $name);
+            if (is_string($class) && $model instanceof $class) {
+                $this->permissionsChanged = true;
+            }
+        }
+    }
+
+    /**
+     * The rows the real run purges: created rows, apart from a soft-deletable one something still references, which
+     * is only soft-deleted and so keeps its grants.
+     *
+     * @param  list<array{0: Model, 1: mixed, 2: mixed, 3: mixed, 4: int}>  $deletable
+     * @return array<string, true>
+     */
+    private function holdersRemoved(array $deletable): array
+    {
+        $removed = [];
+        foreach ($deletable as [$model, $operation]) {
+            $key = $model->getKey();
+            if ($operation !== 'created' || (! is_int($key) && ! is_string($key))) {
+                continue;
+            }
+
+            if (in_array(SoftDeletes::class, class_uses_recursive($model), true) && RollbackPurgeGuard::blockingReference($model) !== null) {
+                continue;
+            }
+
+            $removed[$model->getTable() . "\0" . $key] = true;
+        }
+
+        return $removed;
     }
 
     private function validMapping(mixed $mapping, mixed $operation): bool
@@ -564,7 +733,8 @@ final class ExecuteImportRollbackAction
             return false;
         }
 
-        if ($operation === 'updated' && (! is_string($mapping['previous_source_checksum']) || ! is_string($mapping['previous_target_checksum']))) {
+        // An update either restores both earlier checksums, or adopted a row with no earlier source key and has neither.
+        if ($operation === 'updated' && is_string($mapping['previous_source_checksum']) !== is_string($mapping['previous_target_checksum'])) {
             return false;
         }
 
@@ -749,11 +919,113 @@ final class ExecuteImportRollbackAction
             skipped: [['type' => 'report', 'id' => $this->scalarKey($report), 'reason' => $reason]],
             dryRun: $dryRun,
             rejected: true,
+            manualInstructions: $this->manualInstructions($report),
         );
 
         $this->audit($report, $actor, $result, 'rejected');
 
         return $result;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $mapping  a validated mapping
+     */
+    private function mappingUnchanged(ConnectionInterface $connection, array $mapping, bool $allowMissing): bool
+    {
+        $current = $connection->table(TableName::resolve('import_source_keys'))->where('id', $mapping['id'])->lockForUpdate()->first();
+        if ($current === null) {
+            return $allowMissing;
+        }
+
+        return $current->target_class === $mapping['target_class'] && $current->target_id === $mapping['target_id'] && $current->source_checksum === $mapping['source_checksum'] && $current->target_checksum === $mapping['target_checksum'];
+    }
+
+    /**
+     * Counted after the rollback's own deletions, so a step whose row the rollback removed by cascade, or an operator
+     * already removed, no longer counts. A step without a row, or a row outside an in-place plan's targets, always does.
+     *
+     * @param  array<array-key, mixed>  $provenance
+     * @param  array<int, true>  $leaving  grants a dry run predicts the clean-up removes, keyed by entry index
+     */
+    private function remainingManualSteps(ImportRollbackReport $report, array $provenance, Connection $connection, ?DatabaseImportWritePlan $plan, array $leaving = []): int
+    {
+        $remaining = $this->remainingRoleGrants($provenance, $connection, $leaving);
+        $steps = $provenance['manual'] ?? null;
+        if (! is_array($steps) || ! array_is_list($steps)) {
+            return $remaining + $this->manualInstructions($report);
+        }
+
+        foreach ($steps as $step) {
+            $table = is_array($step) ? ($step['table'] ?? null) : null;
+            $row = is_array($step) ? ($step['row'] ?? null) : null;
+            if (! is_string($table) || $table === '' || ! is_array($row) || $row === [] || ($plan instanceof DatabaseImportWritePlan && ! in_array($connection->getTablePrefix() . $table, $plan->targets, true))) {
+                $remaining++;
+
+                continue;
+            }
+
+            $columns = array_keys($row);
+            $schema = $connection->getSchemaBuilder();
+            // A table or column dropped or renamed since the import leaves the step for the operator rather than aborting
+            // the rollback after its deletions.
+            if (array_filter($columns, is_string(...)) !== $columns || ! $schema->hasTable($table) || ! $schema->hasColumns($table, $columns)) {
+                $remaining++;
+
+                continue;
+            }
+
+            $query = $connection->table($table);
+            foreach ($row as $column => $value) {
+                $value === null ? $query->whereNull($column) : $query->where($column, $value);
+            }
+
+            try {
+                $remaining += $query->exists() ? 1 : 0;
+            } catch (QueryException) {
+                $remaining++;
+            }
+        }
+
+        return $remaining;
+    }
+
+    /**
+     * Every signed role assignment whose grant is still there: the rollback never deletes one, so the operator decides
+     * whether it is still the import's. Counted from the signed entries, so reports written before grants were kept count
+     * them too.
+     *
+     * @param  array<array-key, mixed>  $provenance
+     * @param  array<int, true>  $leaving
+     */
+    private function remainingRoleGrants(array $provenance, Connection $connection, array $leaving): int
+    {
+        $entries = $provenance['entries'] ?? null;
+        if (! is_array($entries)) {
+            return 0;
+        }
+
+        $remaining = 0;
+        foreach ($entries as $index => $entry) {
+            if (! is_array($entry) || ($entry['type'] ?? null) !== RollbackProvenance::ROLE_PAIR || isset($leaving[$index])) {
+                continue;
+            }
+
+            try {
+                $remaining += $this->rolePairRow($connection, $entry, lock: false) ? 1 : 0;
+            } catch (QueryException) {
+                $remaining++;
+            }
+        }
+
+        return $remaining;
+    }
+
+    /** The changes the report lists for manual recovery; reports written before the count was recorded give none. */
+    private function manualInstructions(ImportRollbackReport $report): int
+    {
+        $count = data_get($report->summary, 'manual_instructions');
+
+        return is_int($count) && $count > 0 ? $count : 0;
     }
 
     private function scalarKey(Model $model): int|string

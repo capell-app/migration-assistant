@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use Spatie\LaravelSettings\Models\SettingsProperty;
 use Throwable;
 
 final class RollbackProvenance
@@ -112,6 +113,7 @@ final class RollbackProvenance
         if (! is_string($class) || ! class_exists($class)) {
             return null;
         }
+
         $query = ($connection === null ? $class::query() : $class::on($connection))->withoutGlobalScopes()->whereKey($id);
 
         if ($lockForUpdate) {
@@ -127,9 +129,24 @@ final class RollbackProvenance
     }
 
     /**
-     * @return array{type: string, id: string, site_id: null, operation: string, role_id: int|string, model_type: string, model_id: int|string, team_id: int|string|null, mapping: null, before_hash: string, after_hash: string}
+     * Whether a rollback report can journal rows of this class: a registered rollback target, or a settings property,
+     * which in-place reports journal under the registered setting type. An import must refuse any other class before it
+     * writes, because its rows could not be signed into the report and no rollback could undo them.
      */
-    public static function rolePairEntry(int|string $roleId, string $modelType, int|string $modelId, int|string|null $teamId = null): array
+    public static function canJournalPlannedClass(string $class): bool
+    {
+        if (in_array($class, self::targets(), true)) {
+            return true;
+        }
+
+        return self::hasTargetType('setting') && is_a($class, SettingsProperty::class, true);
+    }
+
+    /**
+     * @param  array<array-key, mixed>|null  $mapping  the import source key the assignment created, removed with it on rollback
+     * @return array{type: string, id: string, site_id: null, operation: string, role_id: int|string, model_type: string, model_id: int|string, team_id: int|string|null, mapping: array<array-key, mixed>|null, before_hash: string, after_hash: string}
+     */
+    public static function rolePairEntry(int|string $roleId, string $modelType, int|string $modelId, int|string|null $teamId = null, ?array $mapping = null): array
     {
         $pair = ['role_id' => $roleId, 'model_type' => $modelType, 'model_id' => $modelId, 'team_id' => $teamId];
 
@@ -139,7 +156,7 @@ final class RollbackProvenance
             'site_id' => null,
             'operation' => 'created',
             ...$pair,
-            'mapping' => null,
+            'mapping' => $mapping,
             'before_hash' => hash('sha256', json_encode(null, JSON_THROW_ON_ERROR)),
             'after_hash' => hash('sha256', json_encode($pair, JSON_THROW_ON_ERROR)),
         ];

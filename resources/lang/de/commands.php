@@ -59,6 +59,7 @@ return [
         'rejected' => 'Die Rollback-Ausführung wurde abgelehnt, da die Herkunft oder die Autorisierung des Benutzers ungültig ist.',
         'delete_failed' => 'Einige Datensätze konnten nicht entfernt werden und wurden beibehalten. Bitten Sie einen autorisierten Administrator, den Rollback-Bericht und das Anwendungsprotokoll zu prüfen, bevor Sie manuell wiederherstellen.',
         'summary' => 'Übereinstimmende importierte Datensätze: :matched. Gelöscht: :deleted. Wiederhergestellt: :restored. Übersprungen: :skipped.',
+        'manual_remaining' => 'Der Rollback kann :count Änderung(en) dieses Imports nicht rückgängig machen. Machen Sie sie manuell rückgängig, wie im Bericht beschrieben: Mit `php artisan migration-assistant:rollback-report :session` lesen Sie die Anweisungen.',
         'not_dedicated' => 'Dieser Import wurde nicht in einem dedizierten Prozess ausgeführt. Führen Sie den Rollback daher ohne --dedicated durch.',
         'dedicated_refused' => 'Der dedizierte Rollback-Prozess wurde nicht gestartet und es wurde nichts geändert: :cause',
     ],
