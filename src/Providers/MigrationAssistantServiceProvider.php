@@ -8,6 +8,7 @@ use Capell\Admin\Contracts\Backup\PageExporter;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Site;
+use Capell\Core\Models\SiteDomain;
 use Capell\Core\Support\Packages\AbstractPackageServiceProvider;
 use Capell\MigrationAssistant\Console\Commands\ExecuteMigrationAssistantRollbackCommand;
 use Capell\MigrationAssistant\Console\Commands\ExportMigrationAssistantPackageCommand;
@@ -126,6 +127,8 @@ final class MigrationAssistantServiceProvider extends AbstractPackageServiceProv
                 $registry->register('blueprints', new KeyedMatchResolver(Blueprint::class));
                 $registry->register('blueprints', new FingerprintMatchResolver(Blueprint::class));
                 $registry->register('sites', new KeyedMatchResolver(Site::class, keyColumn: 'slug'));
+                // A page export ships its site's domains; resolve them to the target site's own domains.
+                $registry->register('site-domains', new KeyedMatchResolver(SiteDomain::class, keyColumn: 'domain', nameColumn: null, scopeToSite: true));
                 $registry->register('media', new MediaMatchResolver);
 
                 return $registry;

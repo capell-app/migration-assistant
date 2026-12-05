@@ -1285,7 +1285,8 @@ it('warns an operator reading the command output that manual steps remain after 
     $exit = Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]);
 
     expect($exit)->toBe(ExecuteMigrationAssistantRollbackCommand::MANUAL_STEPS_REMAIN)
-        ->and(Artisan::output())->toContain('cannot undo 1 change(s)');
+        // The warning wraps at the terminal width, which differs between a local shell and a CI lane, so compare the words rather than the line breaks.
+        ->and(preg_replace('/\s+/', ' ', Artisan::output()))->toContain('the rollback cannot undo: 1. Undo them by hand');
 });
 
 it('refuses a role assignment whose mapping names a different assignment', function (): void {

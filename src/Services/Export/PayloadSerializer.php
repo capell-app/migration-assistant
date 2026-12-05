@@ -36,10 +36,11 @@ final readonly class PayloadSerializer
     public function serialize(DependencyGraph $graph): array
     {
         $payload = [];
+        $refs = $this->refsByKey($graph);
 
         foreach ($graph->pages as $page) {
             /** @var Page $page */
-            $payload[sprintf('pages/%s.json', $this->stableKey($page))] = $this->encode($this->serializePage($page));
+            $payload[sprintf('pages/%s.json', $this->stableKey($page))] = $this->encode($this->serializePage($page, $refs));
         }
 
         foreach ($graph->sharedRelations as $class => $models) {
@@ -61,9 +62,49 @@ final readonly class PayloadSerializer
     }
 
     /**
+     * The graph names each shared relation by its stable key (uuid, key or slug), and the
+     * importer resolves relations under exactly those names, so the page must refer to them the
+     * same way. A relation the graph did not collect keeps its plain ID reference.
+     *
+     * @return array<string, array<string, string>> class => [local key => ref]
+     */
+    private function refsByKey(DependencyGraph $graph): array
+    {
+        $refs = [];
+
+        foreach ($graph->sharedRelations as $class => $models) {
+            foreach ($models as $ref => $model) {
+                $refs[$class][$this->localKey($model->getKey())] = (string) $ref;
+            }
+        }
+
+        foreach ($graph->media as $ref => $descriptor) {
+            $refs[Media::class][$this->localKey($descriptor['model']->getKey())] = (string) $ref;
+        }
+
+        return $refs;
+    }
+
+    /**
+     * @param  array<string, array<string, string>>  $refs
+     */
+    private function relationRef(array $refs, string $class, string $prefix, mixed $key): string
+    {
+        $key = $this->localKey($key);
+
+        return $refs[$class][$key] ?? $prefix . ':' . $key;
+    }
+
+    private function localKey(mixed $key): string
+    {
+        return is_scalar($key) ? (string) $key : '';
+    }
+
+    /**
+     * @param  array<string, array<string, string>>  $refs
      * @return array<string, mixed>
      */
-    private function serializePage(Page $page): array
+    private function serializePage(Page $page, array $refs): array
     {
         return [
             'type' => 'page',
@@ -82,18 +123,18 @@ final readonly class PayloadSerializer
             'shared_relations' => array_filter([
                 'layout' => $page->getAttribute('layout_id') === null
                     ? null
-                    : ['ref' => 'layout:' . $page->getAttribute('layout_id')],
+                    : ['ref' => $this->relationRef($refs, Layout::class, 'layout', $page->getAttribute('layout_id'))],
                 'type' => $page->getAttribute('blueprint_id') === null
                     ? null
-                    : ['ref' => 'type:' . $page->getAttribute('blueprint_id')],
+                    : ['ref' => $this->relationRef($refs, Blueprint::class, 'type', $page->getAttribute('blueprint_id'))],
                 'site' => $page->getAttribute('site_id') === null
                     ? null
-                    : ['ref' => 'site:' . $page->getAttribute('site_id')],
+                    : ['ref' => $this->relationRef($refs, Site::class, 'site', $page->getAttribute('site_id'))],
             ]),
             'media_bindings' => $page->relationLoaded('media')
                 ? $page->getRelation('media')->map(fn (Model $media): array => [
                     'collection' => $media->getAttribute('collection_name'),
-                    'ref' => 'media:' . $media->getKey(),
+                    'ref' => $this->relationRef($refs, Media::class, 'media', $media->getKey()),
                 ])->all()
                 : [],
         ];

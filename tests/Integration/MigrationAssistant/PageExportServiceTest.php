@@ -126,7 +126,7 @@ it('exports pages to a zip archive with expected manifest and page payloads', fu
         ->and($firstPagePayload['shared_relations'])
         ->toHaveKey('site')
         ->and($firstPagePayload['shared_relations']['site'])
-        ->toBe(['ref' => 'site:' . $site->getKey()]);
+        ->toBe(['ref' => 'site:' . $site->uuid]);
 });
 
 it('exports site domains as shared relations when shared relations are included', function (): void {

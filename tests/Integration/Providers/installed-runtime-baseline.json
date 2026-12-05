@@ -5,10 +5,10 @@
         "default": {
             "source": {
                 "ref": "HEAD",
-                "commit": "ee159a140616f0fe4f559085f4a902e22e759784",
+                "commit": "e98552e0cc0d255dc54d04aa8eaae7e013e541a7",
                 "providers": {
                     "Providers/AdminServiceProvider.php": "4c477fd0e4653496df9f19a14001487963d5fabcf9006c76503b5d05f5cdc670",
-                    "Providers/MigrationAssistantServiceProvider.php": "0ba2988c37362d551e336307b0020c8267344070e2a94625ff3c30cf823fe694",
+                    "Providers/MigrationAssistantServiceProvider.php": "7ebb1130b647e35645bd0c2175627f94766cac836214c8091d703116e29357a7",
                     "Providers/MigrationMetadataServiceProvider.php": "2a132937aa8060a7d482a4f768609cfb531174fe31b90d35324769c0b23b34fa"
                 },
                 "configure": null
@@ -123,7 +123,7 @@
                     "Capell\\MigrationAssistant\\Services\\Import\\Resolvers\\RelationMatchResolverRegistry": {
                         "concrete": [
                             "<package>/src/Providers/MigrationAssistantServiceProvider.php",
-                            "static Capell\\MigrationAssistant\\Providers\\MigrationAssistantServiceProvider():Capell\\MigrationAssistant\\Services\\Import\\Resolvers\\RelationMatchResolverRegistry source=5ca5f2ba47b0a3d2504698c1a9c54b69",
+                            "static Capell\\MigrationAssistant\\Providers\\MigrationAssistantServiceProvider():Capell\\MigrationAssistant\\Services\\Import\\Resolvers\\RelationMatchResolverRegistry source=0a4357f308089409ba96f19311c6b21d",
                             []
                         ],
                         "shared": true
@@ -496,6 +496,12 @@
                             "media": [
                                 [
                                     "Capell\\MigrationAssistant\\Services\\Import\\Resolvers\\MediaMatchResolver",
+                                    []
+                                ]
+                            ],
+                            "site-domains": [
+                                [
+                                    "Capell\\MigrationAssistant\\Services\\Import\\Resolvers\\KeyedMatchResolver",
                                     []
                                 ]
                             ],

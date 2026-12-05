@@ -19,6 +19,7 @@ use Capell\MigrationAssistant\Contracts\ImportSessionExecutor;
 use Capell\MigrationAssistant\Contracts\PageImportTargetResolver;
 use Capell\MigrationAssistant\Data\DatabaseSourceManifest;
 use Capell\MigrationAssistant\Data\DependencyGraph;
+use Capell\MigrationAssistant\Data\ExportOptions;
 use Capell\MigrationAssistant\Data\PackageManifest;
 use Capell\MigrationAssistant\Data\PageImportTargetData;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
@@ -29,9 +30,12 @@ use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Export\PackageWriter;
+use Capell\MigrationAssistant\Services\Export\PageExportService;
 use Capell\MigrationAssistant\Services\Import\MediaIngestService;
 use Capell\MigrationAssistant\Services\Import\PackageReader;
 use Capell\MigrationAssistant\Services\Import\PageImportService;
+use Capell\MigrationAssistant\Services\Import\ResolutionMapBuilder;
+use Capell\MigrationAssistant\Services\Import\Resolvers\RelationMatchResolverRegistry;
 use Capell\MigrationAssistant\Services\Import\SiteImportService;
 use Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry;
 use Capell\MigrationAssistant\Tests\Fixtures\RecordingImportSessionExecutor;
@@ -903,6 +907,48 @@ function migrationAssistantGlobalQueueActor(): User
 
     return $actor->fresh();
 }
+
+it('completes an import of a page exported by the native page export', function (): void {
+    // Bugs caught: the export named the page's site, layout and type by local ID while the records it
+    // ships are keyed by their stable keys, so execution found no authorised target site (and a page
+    // whose layout or type did not resolve was skipped); and the site's exported domains had no
+    // resolver, so the import was refused for unresolved references.
+    Notification::fake();
+    Storage::fake('local');
+    config()->set('migration-assistant.disk', 'local');
+    config()->set('migration-assistant.paths.exports', 'framework/testing/page-export-' . uniqid());
+
+    $site = Site::factory()->hasSiteDomains()->create();
+    $page = Page::factory()->recycle($site)->create();
+    $initiator = migrationAssistantGlobalQueueActor();
+
+    $archive = new PageExportService()->exportPages([$page->getKey()], new ExportOptions(includeMedia: false));
+    $relative = 'migration-assistant/imports/uploads/test-session/native-round-trip.zip';
+    Storage::disk('local')->makeDirectory(dirname($relative));
+    copy($archive, Storage::disk('local')->path($relative));
+    unlink($archive);
+    $map = new ResolutionMapBuilder(resolve(RelationMatchResolverRegistry::class))
+        ->build(resolve(PackageReader::class)->read(Storage::disk('local')->path($relative))->payload);
+    $page->forceDelete();
+
+    $session = ImportSession::query()->create([
+        'uuid' => (string) Str::uuid(),
+        'user_id' => $initiator->getKey(),
+        'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Queued,
+        'source_package_path' => $relative,
+        'resolution_map' => $map->toArray(),
+    ]);
+
+    executeImportPlanJob($session);
+    $session->refresh();
+
+    expect($session->failure_reason)->toBeNull()
+        ->and($session->status)->toBe(ImportSessionStatus::Completed)
+        ->and($session->result_summary['pages_created'] ?? null)->toBe(1)
+        ->and($session->result_summary['pages_skipped'] ?? null)->toBe(0)
+        ->and(Page::query()->where('site_id', $site->getKey())->where('layout_id', $page->layout_id)->where('blueprint_id', $page->blueprint_id)->count())->toBe(1);
+});
 
 function executeImportPlanJob(ImportSession $session): void
 {
