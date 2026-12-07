@@ -110,6 +110,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `AdvancePageImportToValidationAction`
 - `AuthorizeExternalPageImportTargetAction`
 - `BindMigrationArchiveUploadAction`
+- `DescribeImportResultAction`
 - `DispatchPageImportAction`
 - `ExecuteExternalPageImportAction`
 - `RefreshPageImportStatusAction`

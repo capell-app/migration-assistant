@@ -132,18 +132,21 @@ it('declares migration assistant install surfaces and contribution traceability'
     expect($manifest['contributes'] ?? [])->toContain(
         [
             'type' => 'admin-page',
+            'label' => 'Import pages',
             'class' => ImportPagesPageContribution::class,
             'pageClass' => ImportPagesPage::class,
             'labelKey' => 'capell-admin::exchanger.import_pages',
         ],
         [
             'type' => 'admin-page',
+            'label' => 'Import sites',
             'class' => ImportSitesPageContribution::class,
             'pageClass' => ImportSitesPage::class,
             'labelKey' => 'capell-admin::exchanger.import_sites',
         ],
         [
             'type' => 'admin-resource',
+            'label' => 'Import history',
             'class' => ImportSessionResourceContribution::class,
             'resourceClass' => ImportSessionResource::class,
         ],

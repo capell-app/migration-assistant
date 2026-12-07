@@ -27,7 +27,7 @@ Uploaded archives are size- and integrity-checked. Defaults allow 1 MB metadata 
 
 ## Review an import session
 
-Open **System → Import Sessions** to filter sessions by kind, status, or initiating user. This resource is restricted to global administrators with `import-session.view`; it is not site-scoped. Open a session to inspect its timeline, validation report, result summary, page decisions, relation decisions, and manifest. A failed session also shows its failure reason.
+Open **System > Import history** to filter sessions by kind, status, or initiating user. This resource is restricted to global administrators with `import-session.view`; it is not site-scoped. Open a session to inspect its timeline, validation report, result summary, page decisions, relation decisions, and manifest. A failed session also shows its failure reason.
 
 If a **Running** or **Queued** session has become stale, the list may show **Recover stale imports**. This includes a queue handoff interrupted by broker failure or process death. Recovery renews the session's enqueue lease before redispatching; execution still rechecks the initiating actor's permissions and site access. This action does not roll back completed imported content.
 

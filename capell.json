@@ -45,18 +45,21 @@
     "contributes": [
         {
             "type": "admin-page",
+            "label": "Import pages",
             "class": "Capell\\MigrationAssistant\\Manifest\\ImportPagesPageContribution",
             "pageClass": "Capell\\MigrationAssistant\\Filament\\Pages\\ImportPagesPage",
             "labelKey": "capell-admin::exchanger.import_pages"
         },
         {
             "type": "admin-page",
+            "label": "Import sites",
             "class": "Capell\\MigrationAssistant\\Manifest\\ImportSitesPageContribution",
             "pageClass": "Capell\\MigrationAssistant\\Filament\\Pages\\ImportSitesPage",
             "labelKey": "capell-admin::exchanger.import_sites"
         },
         {
             "type": "admin-resource",
+            "label": "Import history",
             "class": "Capell\\MigrationAssistant\\Manifest\\ImportSessionResourceContribution",
             "resourceClass": "Capell\\MigrationAssistant\\Filament\\Resources\\ImportSessions\\ImportSessionResource"
         },
@@ -118,6 +121,9 @@
             "checkClass": "Capell\\MigrationAssistant\\Health\\MigrationAssistantHealthCheck"
         }
     ],
+    "uninstall": {
+        "dataBehaviour": "keeps"
+    },
     "database": {
         "migrations": true,
         "settings": false,
@@ -288,12 +294,12 @@
         "screenshots": [
             {
                 "path": "docs/assets/marketplace/extension-card.jpg",
-                "alt": "Marketplace card titled Migration Assistant with two Import Sessions lists beside the words Map, Validate and Import.",
+                "alt": "Marketplace card titled Migration Assistant with two Import history lists beside the words Map, Validate and Import.",
                 "caption": "The Marketplace card for Migration Assistant, which moves pages and sites between Capell sites."
             },
             {
                 "path": "docs/screenshots/import-session-index-or-host-admin-surface.png",
-                "alt": "Import Sessions list of three page imports marked Mapped, Validated and Completed, with a filename and a result column.",
+                "alt": "Import history list of three page imports marked Mapped, Validated and Completed, with a filename and a result column.",
                 "caption": "Each import is listed with its status, who ran it and when it finished."
             }
         ],

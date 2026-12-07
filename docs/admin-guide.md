@@ -6,7 +6,7 @@ This guide is for editors running a content import and owners planning a migrati
 
 ### How to start an import
 
-1. Open **Developer > Import sessions** and choose **Import pages** or **Import sites**.
+1. Open **System > Import history** and choose **Import pages** or **Import sites**.
 2. Upload the Capell package archive (`.zip`), give the workspace a name, and optionally add a note.
 3. Continue to create an import session you can return to from **Import sessions**.
 
@@ -45,7 +45,7 @@ A `create` decision whose URL already exists on a live page requires you to chec
 
 ### How to import pages through Recovery Center
 
-1. Open **Developer > Import sessions** and choose **Import pages**.
+1. Open **System > Import history** and choose **Import pages**.
 2. Upload a Capell page package, then work through page review, relation resolution, and validation.
 3. Dispatch the import and watch its progress.
 4. If something goes wrong, note the import reference and problem details and ask an authorised administrator to assess recovery. Rollback runs from the command line; this screen has no rollback button.

@@ -83,7 +83,7 @@
         ]
     },
     {
-        "claim": "Each import then appears in the Import Sessions list in the admin with its status.",
+        "claim": "Each import then appears in the Import history list in the admin with its status.",
         "evidence": [
             "src/Filament/Resources/ImportSessions/ImportSessionResource.php",
             "src/Filament/Resources/ImportSessions/Tables/ImportSessionsTable.php",

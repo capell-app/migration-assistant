@@ -3,6 +3,37 @@
 declare(strict_types=1);
 
 return [
+    'history' => [
+        'title' => 'Importverlauf',
+        'description' => 'Alle Seiten- und Website-Importe dieser Website, die neuesten zuerst: woher sie kamen, wer sie gestartet hat und was sie hinzugefügt haben. Öffnen Sie einen Import, um seine Entscheidungen und den Rollback-Bericht zu sehen.',
+        'empty_heading' => 'Noch nichts importiert',
+        'tabs' => [
+            'all' => 'Alle',
+            'in_progress' => 'In Bearbeitung',
+        ],
+        'tab' => 'Importverlauf',
+        'columns' => [
+            'started' => 'Gestartet',
+            'type' => 'Art',
+            'source' => 'Quelle',
+            'started_by' => 'Gestartet von',
+            'result' => 'Was importiert wurde',
+            'finished' => 'Abgeschlossen',
+            'reference' => 'Referenz',
+        ],
+        'source_not_recorded' => 'Nicht erfasst',
+        'failed_before_import' => 'Vor dem Import abgebrochen',
+        'not_run' => 'Noch nicht ausgeführt',
+        'result' => [
+            'pages' => ':count Seite|:count Seiten',
+            'media' => ':count Mediendatei|:count Mediendateien',
+            'sites' => ':count Website|:count Websites',
+            'domains' => ':count Domain|:count Domains',
+            'links' => ':count Verknüpfung zwischen Seiten|:count Verknüpfungen zwischen Seiten',
+            'nothing' => 'Nichts importiert',
+        ],
+        'nothing_hint' => 'Der Import wurde abgeschlossen, aber das Paket enthielt nichts Neues, daher wurden keine Inhalte geändert.',
+    ],
     'upload_too_large' => 'Dieses Paket überschreitet das Upload-Limit von :size MB, daher wurde nichts importiert. Exportieren Sie weniger Seiten pro Paket oder bitten Sie eine Administratorin bzw. einen Administrator, das Limit zu erhöhen.',
     'empty_state_description' => 'Starten Sie einen Seiten- oder Website-Import, um die Entscheidungen zu prüfen und den Schreibplan zu validieren, bevor etwas geändert wird.',
     'empty_state_page_import' => 'Seiten importieren',

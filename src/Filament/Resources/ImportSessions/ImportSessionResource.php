@@ -17,6 +17,7 @@ use Capell\MigrationAssistant\Filament\Resources\ImportSessions\Pages\ViewImport
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\Tables\ImportSessionsTable;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Filament\Navigation\NavigationItem;
+use Filament\Pages\Enums\SubNavigationPosition;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
@@ -39,6 +40,9 @@ class ImportSessionResource extends Resource
 
     protected static ?string $recordTitleAttribute = 'uuid';
 
+    /** Import history and the two import wizards show as tabs above the content, keeping the table full width. */
+    protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Top;
+
     protected static string $tableConfigurator = ImportSessionsTable::class;
 
     public static function shouldRegisterWithPanel(): bool
@@ -55,19 +59,19 @@ class ImportSessionResource extends Resource
     #[Override]
     public static function getNavigationLabel(): string
     {
-        return (string) __('capell-admin::exchanger.import_sessions');
+        return (string) __('migration-assistant::imports.history.title');
     }
 
     #[Override]
     public static function getNavigationGroup(): NavigationGroupEnum
     {
-        return NavigationGroupEnum::Developer;
+        return NavigationGroupEnum::Settings;
     }
 
     #[Override]
     public static function getPluralModelLabel(): string
     {
-        return (string) __('capell-admin::exchanger.import_sessions');
+        return (string) __('migration-assistant::imports.history.title');
     }
 
     #[Override]
@@ -99,7 +103,13 @@ class ImportSessionResource extends Resource
      */
     public static function getSubNavigation(): array
     {
-        $items = [];
+        $items = [
+            NavigationItem::make()
+                ->label(__('migration-assistant::imports.history.tab'))
+                ->icon(Heroicon::OutlinedClock)
+                ->url(static::getUrl())
+                ->isActiveWhen(fn (): bool => request()->routeIs(static::getRouteBaseName() . '.*')),
+        ];
 
         foreach (app()->tagged(ImportSessionSubNavigationExtender::TAG) as $extender) {
             /** @var ImportSessionSubNavigationExtender $extender */

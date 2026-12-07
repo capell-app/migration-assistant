@@ -3,6 +3,37 @@
 declare(strict_types=1);
 
 return [
+    'history' => [
+        'title' => 'Import history',
+        'description' => 'Every page and site import brought into this website, newest first: where it came from, who started it and what it added. Open one to see its decisions and rollback report.',
+        'empty_heading' => 'Nothing imported yet',
+        'tabs' => [
+            'all' => 'All',
+            'in_progress' => 'In progress',
+        ],
+        'tab' => 'Import history',
+        'columns' => [
+            'started' => 'Started',
+            'type' => 'Type',
+            'source' => 'Source',
+            'started_by' => 'Started by',
+            'result' => 'What was imported',
+            'finished' => 'Finished',
+            'reference' => 'Reference',
+        ],
+        'source_not_recorded' => 'Not recorded',
+        'failed_before_import' => 'Stopped before anything was imported',
+        'not_run' => 'Not run yet',
+        'result' => [
+            'pages' => ':count page|:count pages',
+            'media' => ':count media file|:count media files',
+            'sites' => ':count site|:count sites',
+            'domains' => ':count domain|:count domains',
+            'links' => ':count link between pages|:count links between pages',
+            'nothing' => 'Nothing imported',
+        ],
+        'nothing_hint' => 'The import finished but the package had nothing new to add, so no content changed.',
+    ],
     'upload_too_large' => 'This package is larger than the :size MB upload limit, so nothing was imported. Export fewer pages into each package, or ask an administrator to raise the limit.',
     'empty_state_description' => 'Start a page or site import to review its decisions and validate the write plan before anything is changed.',
     'empty_state_page_import' => 'Import pages',

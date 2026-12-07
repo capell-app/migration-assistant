@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Filament\Resources\ImportSessions\Tables;
 
 use Capell\Admin\Filament\Components\Tables\Columns\DateColumn;
-use Capell\Admin\Filament\Components\Tables\Columns\IdentifierColumn;
 use Capell\Admin\Filament\Contracts\TableConfigurator;
 use Capell\MigrationAssistant\Actions\BuildImportRecoveryStatusAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportResultAction;
 use Capell\MigrationAssistant\Actions\ReclaimStaleImportSessionsAction;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
@@ -64,7 +64,7 @@ class ImportSessionsTable implements TableConfigurator
             ->recordActions([
                 ViewAction::make(),
             ])
-            ->emptyStateHeading(__('capell-admin::generic.no_import_sessions'))
+            ->emptyStateHeading(__('migration-assistant::imports.history.empty_heading'))
             ->emptyStateDescription(__('migration-assistant::imports.empty_state_description'))
             ->emptyStateIcon('heroicon-o-arrow-down-tray')
             ->emptyStateActions([
@@ -84,16 +84,17 @@ class ImportSessionsTable implements TableConfigurator
     protected static function getTableColumns(): array
     {
         return [
-            IdentifierColumn::make('id'),
-            TextColumn::make('uuid')
-                ->label(__('capell-admin::exchanger.uuid'))
-                ->limit(8)
-                ->searchable()
-                ->toggleable(),
+            DateColumn::make('created_at')
+                ->label(__('migration-assistant::imports.history.columns.started'))
+                ->toggleable(isToggledHiddenByDefault: false),
             TextColumn::make('kind')
-                ->label(__('capell-admin::exchanger.kind'))
-                ->badge()
+                ->label(__('migration-assistant::imports.history.columns.type'))
                 ->sortable(),
+            TextColumn::make('source')
+                ->label(__('migration-assistant::imports.history.columns.source'))
+                ->state(fn (ImportSession $record): ?string => static::sourceFor($record))
+                ->placeholder(__('migration-assistant::imports.history.source_not_recorded'))
+                ->wrap(),
             TextColumn::make('status')
                 ->label(__('capell-admin::exchanger.status'))
                 ->badge()
@@ -104,35 +105,45 @@ class ImportSessionsTable implements TableConfigurator
                     ImportSessionStatus::Running, ImportSessionStatus::Queued => 'warning',
                     default => 'gray',
                 }),
+            TextColumn::make('result_summary')
+                ->label(__('migration-assistant::imports.history.columns.result'))
+                ->state(fn (ImportSession $record): ?string => DescribeImportResultAction::run($record->result_summary))
+                ->placeholder(fn (ImportSession $record): string => $record->status === ImportSessionStatus::Failed
+                    ? (string) __('migration-assistant::imports.history.failed_before_import')
+                    : (string) __('migration-assistant::imports.history.not_run'))
+                ->color(fn (ImportSession $record): ?string => static::importedNothing($record) ? 'gray' : null)
+                ->tooltip(fn (ImportSession $record): ?string => static::importedNothing($record)
+                    ? (string) __('migration-assistant::imports.history.nothing_hint')
+                    : null)
+                ->wrap(),
             TextColumn::make('user.name')
-                ->label(__('capell-admin::exchanger.user'))
+                ->label(__('migration-assistant::imports.history.columns.started_by'))
                 ->placeholder('—')
                 ->toggleable(),
-            TextColumn::make('source_filename')
-                ->label(__('capell-admin::exchanger.source_filename'))
-                ->searchable()
-                ->toggleable(),
-            TextColumn::make('result_summary')
-                ->label(__('capell-admin::exchanger.result_summary_counts'))
-                ->formatStateUsing(static function (mixed $state): string {
-                    if (! is_array($state) || $state === []) {
-                        return '—';
-                    }
-
-                    $pages = (int) ($state['pages_imported'] ?? $state['pages_created'] ?? 0);
-                    $relations = (int) ($state['relations_resolved'] ?? 0);
-                    $media = (int) ($state['media_ingested'] ?? $state['media_reassigned'] ?? 0);
-                    $sites = count(is_array($state['created_site_ids'] ?? null) ? $state['created_site_ids'] : []);
-                    $domains = count(is_array($state['created_site_domain_ids'] ?? null) ? $state['created_site_domain_ids'] : []);
-
-                    return sprintf('P:%d · R:%d · M:%d · S:%d · D:%d', $pages, $relations, $media, $sites, $domains);
-                })
-                ->toggleable(),
             DateColumn::make('executed_at')
-                ->label(__('capell-admin::exchanger.executed_at'))
-                ->toggleable(),
-            DateColumn::make('created_at')
-                ->toggleable(),
+                ->label(__('migration-assistant::imports.history.columns.finished'))
+                ->toggleable(isToggledHiddenByDefault: true),
+            TextColumn::make('uuid')
+                ->label(__('migration-assistant::imports.history.columns.reference'))
+                ->searchable()
+                ->toggleable(isToggledHiddenByDefault: true),
         ];
+    }
+
+    /** The uploaded file's name, else the environment or site it came from. */
+    protected static function sourceFor(ImportSession $record): ?string
+    {
+        foreach ([$record->source_filename, $record->source_environment, $record->target_label] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    protected static function importedNothing(ImportSession $record): bool
+    {
+        return DescribeImportResultAction::importedNothing($record->result_summary);
     }
 }

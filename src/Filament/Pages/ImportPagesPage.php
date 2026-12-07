@@ -24,6 +24,7 @@ use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
 use Filament\Navigation\NavigationItem;
 use Filament\Notifications\Notification;
+use Filament\Pages\Enums\SubNavigationPosition;
 use Filament\Pages\Page;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
@@ -103,6 +104,8 @@ class ImportPagesPage extends Page implements HasForms
     protected static string|BackedEnum|null $activeNavigationIcon = Heroicon::ArrowDownTray;
 
     protected static ?string $slug = 'migration-assistant/recovery-center/import-pages';
+
+    protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Top;
 
     protected string $view = 'migration-assistant::pages.import-pages';
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Actions\Imports\AdvancePageImportToValidationAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportResultAction;
 use Capell\MigrationAssistant\Actions\Imports\DispatchPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\RefreshPageImportStatusAction;
 use Capell\MigrationAssistant\Actions\Imports\ResolvePageImportConfirmationTargetAction;
@@ -231,14 +232,15 @@ it('declares import session table columns and summary formatting', function (): 
 
     throw_unless($summaryColumn instanceof TextColumn, RuntimeException::class, 'Expected the import summary column.');
     expect($columns)->not->toBeEmpty()
-        ->and($summaryColumn->formatState([
+        ->and(DescribeImportResultAction::run([
             'pages_created' => 3,
             'relations_resolved' => 2,
             'media_reassigned' => 1,
             'created_site_ids' => [10, 11],
             'created_site_domain_ids' => [20],
-        ]))->toBe('P:3 · R:2 · M:1 · S:2 · D:1')
-        ->and($summaryColumn->formatState([]))->toBe('—');
+        ]))->toBe('3 pages, 1 media file, 2 sites, 1 domain, 2 links between pages')
+        ->and(DescribeImportResultAction::run(['pages_imported' => 0]))->toBe('Nothing imported')
+        ->and(DescribeImportResultAction::run([]))->toBeNull();
 });
 
 it('keeps external preview, target registry, and notifications serializable', function (): void {
