@@ -311,6 +311,7 @@ it('rolls back created and updated database entities', function (string $entity,
     if ($entity === 'article') {
         app()->register(FrontendServiceProvider::class);
         (require __DIR__ . '/../../../../blog/database/migrations/2026_05_10_190842_01_create_articles_table.php')->up();
+        (require __DIR__ . '/../../../../blog/database/migrations/2026_12_09_000001_add_author_id_to_articles_table.php')->up();
     }
 
     $model = match ($entity) {
@@ -954,6 +955,7 @@ it('lists a kept grant that gives admin access before every other manual step', 
     $reader = Role::findOrCreate('plain-reader');
     $editor = Role::findOrCreate('content-editor');
     $editor->givePermissionTo(Permission::findOrCreate('ViewAny:Page'));
+
     $super = Role::query()->where('name', 'super_admin')->sole();
     [$superKey, $editorKey, $readerKey] = array_map(static fn (string $name): int|string => migrationAssistantRollbackModelKey(Role::query()->where('name', $name)->sole()), ['super_admin', 'content-editor', 'plain-reader']);
     $session = ImportSession::query()->create([

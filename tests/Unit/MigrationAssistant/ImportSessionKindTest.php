@@ -20,7 +20,7 @@ it('does not reserve session kinds for downstream source readers', function (): 
     expect(array_map(
         static fn (ImportSessionKind $kind): string => $kind->name,
         ImportSessionKind::cases(),
-    ))->not->toContain('WordPressImport', 'SpreadsheetImport');
+    ))->not->toContain('WordPressImport')->not->toContain('SpreadsheetImport');
 });
 
 it('labels persisted migration assistant enum values for Filament surfaces', function (): void {

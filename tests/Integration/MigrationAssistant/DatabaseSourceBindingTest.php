@@ -122,7 +122,7 @@ it('describes a query failure by SQLSTATE and driver code only, never by message
     $description = SafeFailureCause::describe($query);
 
     expect($description)->toBe(QueryException::class . ': SQLSTATE 23000, driver code 1062')
-        ->and($description)->not->toContain("o'brien", 'users_email_unique');
+        ->and($description)->not->toContain("o'brien")->not->toContain('users_email_unique');
 });
 
 it('names an exception that is not on the allow-list by class alone', function (Throwable $exception): void {

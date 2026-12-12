@@ -21,17 +21,21 @@ final readonly class SiteImportService
         private PageImportService $pageImporter = new PageImportService,
     ) {}
 
+    /**
+     * @param  array<array-key, mixed>  $pageDecisions
+     */
     public function import(
         PackageReadResult $package,
         ResolutionMap $resolutionMap,
         ?int $targetContextId = null,
         ?int $mediaImportSessionId = null,
+        array $pageDecisions = [],
     ): ImportExecutionReport {
-        return DB::transaction(function () use ($package, $resolutionMap, $targetContextId, $mediaImportSessionId): ImportExecutionReport {
+        return DB::transaction(function () use ($package, $resolutionMap, $targetContextId, $mediaImportSessionId, $pageDecisions): ImportExecutionReport {
             $createdSiteIds = $this->emptyCreatedIds();
             $createdSiteDomainIds = $this->emptyCreatedIds();
             $map = $this->materialiseSiteRelations($package, $resolutionMap, $createdSiteIds, $createdSiteDomainIds);
-            $report = $this->pageImporter->import($package, $map, $targetContextId, mediaImportSessionId: $mediaImportSessionId);
+            $report = $this->pageImporter->import($package, $map, $targetContextId, mediaImportSessionId: $mediaImportSessionId, pageDecisions: $pageDecisions);
 
             return new ImportExecutionReport(
                 pagesCreated: $report->pagesCreated,
@@ -43,6 +47,7 @@ final readonly class SiteImportService
                 createdSiteIds: $createdSiteIds,
                 createdSiteDomainIds: $createdSiteDomainIds,
                 structuredErrors: $report->structuredErrors,
+                updatedPageIds: $report->updatedPageIds,
             );
         });
     }

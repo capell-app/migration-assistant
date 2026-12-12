@@ -26,6 +26,7 @@ return [
         'not_run' => 'Noch nicht ausgeführt',
         'result' => [
             'pages' => ':count Seite|:count Seiten',
+            'updated' => ':count Seite aktualisiert|:count Seiten aktualisiert',
             'media' => ':count Mediendatei|:count Mediendateien',
             'sites' => ':count Website|:count Websites',
             'domains' => ':count Domain|:count Domains',
@@ -34,6 +35,9 @@ return [
         ],
         'nothing_hint' => 'Der Import wurde abgeschlossen, aber das Paket enthielt nichts Neues, daher wurden keine Inhalte geändert.',
     ],
+    'update_page_ambiguous' => 'Mehrere Seiten dieser Website passen zu dieser Seite, daher wurde keine aktualisiert.',
+    'update_page_forbidden' => 'Sie dürfen die vorhandene Seite nicht bearbeiten, daher wurde sie nicht aktualisiert.',
+    'update_page_missing' => 'Keine Seite dieser Website passt zu dieser Seite, daher gab es nichts zu aktualisieren.',
     'upload_too_large' => 'Dieses Paket überschreitet das Upload-Limit von :size MB, daher wurde nichts importiert. Exportieren Sie weniger Seiten pro Paket oder bitten Sie eine Administratorin bzw. einen Administrator, das Limit zu erhöhen.',
     'empty_state_description' => 'Starten Sie einen Seiten- oder Website-Import, um die Entscheidungen zu prüfen und den Schreibplan zu validieren, bevor etwas geändert wird.',
     'empty_state_page_import' => 'Seiten importieren',

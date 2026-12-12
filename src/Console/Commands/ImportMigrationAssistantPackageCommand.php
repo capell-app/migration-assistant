@@ -39,6 +39,7 @@ final class ImportMigrationAssistantPackageCommand extends Command
         {--execute : Queue the import after validation passes}
         {--sync : Run the import job synchronously after validation passes}
         {--actor= : User ID the import runs as; required with --execute or --sync}
+        {--update-existing : Overwrite pages that already hold an exported URL; without it they are skipped}
         {--json : Output import data as JSON}';
 
     protected $description = 'Create, validate, and optionally execute a Migration Assistant import session.';
@@ -126,11 +127,13 @@ final class ImportMigrationAssistantPackageCommand extends Command
             ? StartSiteImportAction::run($state)
             : StartPageImportAction::run($state);
 
+        $pageDecisions = $this->defaultPageDecisions($startedState);
+
         $validatedState = AdvancePageImportToValidationAction::run(
             new PageImportDecisionData(
                 sessionId: $startedState->sessionId,
                 reviewRows: $startedState->reviewRows,
-                pageDecisions: $this->defaultPageDecisions($startedState),
+                pageDecisions: $pageDecisions,
                 resolveRows: $startedState->resolveRows,
                 relationDecisions: $this->defaultRelationDecisions($startedState),
                 canUpdateSharedRelations: false,
@@ -174,6 +177,7 @@ final class ImportMigrationAssistantPackageCommand extends Command
         }
 
         $this->writeSessionResult($session);
+        $this->writeSkippedExistingPages($startedState);
 
         return SymfonyCommand::SUCCESS;
     }
@@ -222,6 +226,22 @@ final class ImportMigrationAssistantPackageCommand extends Command
         ]));
     }
 
+    private function writeSkippedExistingPages(PageImportWizardStateData $state): void
+    {
+        if ((bool) $this->option('json') || (bool) $this->option('update-existing')) {
+            return;
+        }
+
+        $existing = count(array_filter(
+            $state->reviewRows,
+            static fn (array $row): bool => ($row['collision_state'] ?? null) === PageReviewRow::COLLISION_URL_LIVE,
+        ));
+
+        if ($existing > 0) {
+            $this->components->warn((string) __('migration-assistant::commands.import.existing_skipped', ['count' => $existing]));
+        }
+    }
+
     /**
      * @return array<string, array{action: string, notes?: string}>
      */
@@ -229,8 +249,13 @@ final class ImportMigrationAssistantPackageCommand extends Command
     {
         $decisions = $state->pageDecisions;
 
+        // Nobody reviews a console import, so an existing page is only overwritten when asked for.
+        $updateExisting = (bool) $this->option('update-existing');
+
         foreach ($state->reviewRows as $row) {
-            if (($row['collision_state'] ?? null) !== PageReviewRow::COLLISION_URL_WORKSPACE) {
+            $collision = $row['collision_state'] ?? null;
+
+            if ($collision !== PageReviewRow::COLLISION_URL_WORKSPACE && $collision !== PageReviewRow::COLLISION_URL_LIVE) {
                 continue;
             }
 
@@ -240,7 +265,9 @@ final class ImportMigrationAssistantPackageCommand extends Command
                 continue;
             }
 
-            $decisions[$uuid] = ['action' => PageReviewRow::ACTION_SKIP];
+            $decisions[$uuid] = ['action' => $collision === PageReviewRow::COLLISION_URL_LIVE && $updateExisting
+                ? PageReviewRow::ACTION_UPDATE
+                : PageReviewRow::ACTION_SKIP];
         }
 
         return $decisions;

@@ -75,9 +75,12 @@ class ImportCompletedNotification extends Notification implements ShouldBeEncryp
     {
         $summary = $this->session()?->result_summary;
         $summary = is_array($summary) ? $summary : [];
+
         $pages = $summary['pages_created'] ?? $summary['pages'] ?? 0;
 
-        return ['pages' => is_int($pages) ? $pages : (is_string($pages) && ctype_digit($pages) ? (int) $pages : 0)];
+        $updated = $summary['pages_updated'] ?? 0;
+
+        return ['pages' => (is_numeric($pages) ? (int) $pages : 0) + (is_numeric($updated) ? (int) $updated : 0)];
     }
 
     private function resolveSessionUrl(): string

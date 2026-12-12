@@ -31,7 +31,7 @@ The admin wizard accepts Capell ZIP packages. CSV/XML reading, field mapping and
 - `migration-assistant:status {session?} --json` gives operators and CI jobs a headless status view for recent imports or one import session.
 - `migration-assistant:rollback-report {session} --json` returns the rollback report payload for audit and scripted sign-off.
 - `migration-assistant:export --page={id} --json` and `migration-assistant:export --site={id} --json` create deterministic page/site ZIP packages for CI and scripted server-to-server moves.
-- `migration-assistant:import {archive} --json` creates and validates an import session through the same review/validation Actions as the admin wizard; add `--execute` to queue the import or `--sync` to run it immediately for controlled maintenance windows. Both need `--actor=<user id>` naming a user who may import pages, because the execution job re-checks that user before it writes; a validation-only run may omit it.
+- `migration-assistant:import {archive} --json` creates and validates an import session through the same review/validation Actions as the admin wizard; add `--execute` to queue the import or `--sync` to run it immediately for controlled maintenance windows. Both need `--actor=<user id>` naming a user who may import pages, because the execution job re-checks that user before it writes; a validation-only run may omit it. Pages whose URL already exists are skipped unless `--update-existing` is given.
 
 ## Source Packages
 

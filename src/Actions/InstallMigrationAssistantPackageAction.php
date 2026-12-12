@@ -28,6 +28,6 @@ final class InstallMigrationAssistantPackageAction implements PackageLifecycleAc
 
         InstallMigrationAssistantPermissionsAction::run();
 
-        $reporter->report((string) __('capell-migration-assistant::commands.install.permissions_installed'));
+        $reporter->report((string) __('migration-assistant::commands.install.permissions_installed'));
     }
 }

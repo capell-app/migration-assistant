@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Contracts\ProgressReporter;
 use Capell\Core\Data\UpgradeContext;
 use Capell\Core\Facades\CapellCore;
 use Capell\MigrationAssistant\Actions\InstallMigrationAssistantPackageAction;
@@ -11,6 +12,7 @@ use Capell\MigrationAssistant\Contracts\MigrationAssistantRowContributor;
 use Capell\MigrationAssistant\Contracts\NullMigrationAssistantContextResolver;
 use Capell\MigrationAssistant\Contracts\NullMigrationAssistantRowContributor;
 use Capell\MigrationAssistant\Contracts\PageCollisionDetector;
+use Capell\MigrationAssistant\Manifest\MigrationAssistantPermissionsContribution;
 use Capell\MigrationAssistant\Providers\MigrationAssistantServiceProvider;
 use Capell\MigrationAssistant\Services\Import\CsvReader;
 use Capell\MigrationAssistant\Services\Import\PageUrlCollisionDetector;
@@ -126,6 +128,30 @@ it('creates the permission matrix when the package install action runs', functio
 
     expect(Permission::query()->whereIn('name', InstallMigrationAssistantPermissionsAction::permissionNames())->count())
         ->toBe(count(InstallMigrationAssistantPermissionsAction::permissionNames()));
+});
+
+it('reports the install in a translated sentence and names permissions in words', function (): void {
+    $reporter = new class implements ProgressReporter
+    {
+        /** @var list<string> */
+        public array $lines = [];
+
+        public function step(string $label): void {}
+
+        public function report(string $line): void
+        {
+            $this->lines[] = $line;
+        }
+
+        public function error(string $line): void {}
+    };
+
+    InstallMigrationAssistantPackageAction::run(CapellCore::getPackage('capell-app/migration-assistant'), [], $reporter);
+    $permission = (new MigrationAssistantPermissionsContribution)->permissions()->permissions[0];
+
+    expect($reporter->lines)->toBe(['Migration Assistant permissions are installed. Staff roles can now be given import, export and rollback access.'])
+        ->and($permission->label)->not->toContain('::')
+        ->and($permission->group)->not->toContain('::');
 });
 
 it('creates missing permissions for existing installs through an upgrade step', function (): void {

@@ -38,6 +38,7 @@ return [
         'actor_not_found' => 'Kein Benutzer entspricht der --actor-ID. Es wurde nichts importiert. Prüfen Sie die ID und führen Sie den Befehl erneut aus.',
         'actor_denied' => 'Der --actor-Benutzer darf keine Seiten importieren. Es wurde nichts importiert. Erteilen Sie dem Benutzer die Berechtigung zum Seitenimport oder geben Sie einen anderen Benutzer an.',
         'completed' => 'Die Importsitzung :session hat den Status :status.',
+        'existing_skipped' => 'Bereits vorhandene Seiten wurden übersprungen: :count. Führen Sie den Import mit --update-existing erneut aus, um sie zu überschreiben.',
     ],
     'rollback_report' => [
         'description' => 'Zeigt den Rollback-Bericht einer Importsitzung des Migration Assistant an.',

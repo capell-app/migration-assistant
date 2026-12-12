@@ -26,6 +26,7 @@ return [
         'not_run' => 'Not run yet',
         'result' => [
             'pages' => ':count page|:count pages',
+            'updated' => ':count page updated|:count pages updated',
             'media' => ':count media file|:count media files',
             'sites' => ':count site|:count sites',
             'domains' => ':count domain|:count domains',
@@ -34,6 +35,9 @@ return [
         ],
         'nothing_hint' => 'The import finished but the package had nothing new to add, so no content changed.',
     ],
+    'update_page_ambiguous' => 'Several pages on this site match this one, so none was updated.',
+    'update_page_forbidden' => 'You are not allowed to edit the existing page, so it was not updated.',
+    'update_page_missing' => 'No page on this site matches this one, so there was nothing to update.',
     'upload_too_large' => 'This package is larger than the :size MB upload limit, so nothing was imported. Export fewer pages into each package, or ask an administrator to raise the limit.',
     'empty_state_description' => 'Start a page or site import to review its decisions and validate the write plan before anything is changed.',
     'empty_state_page_import' => 'Import pages',

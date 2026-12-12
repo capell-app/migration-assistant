@@ -6,11 +6,14 @@ use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\Core\Models\Theme;
 use Capell\MigrationAssistant\Actions\BuildImportRecoveryStatusAction;
+use Capell\MigrationAssistant\Actions\BuildPageReviewRowsAction;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportResultAction;
 use Capell\MigrationAssistant\Actions\ReclaimStaleImportSessionsAction;
 use Capell\MigrationAssistant\Actions\RegisterDatabaseSourceLabelAction;
 use Capell\MigrationAssistant\Actions\RetryImportSessionAction;
@@ -950,6 +953,148 @@ it('completes an import of a page exported by the native page export', function 
         ->and(Page::query()->where('site_id', $site->getKey())->where('layout_id', $page->layout_id)->where('blueprint_id', $page->blueprint_id)->count())->toBe(1);
 });
 
+it('updates the existing page when a re-imported page is marked update', function (): void {
+    // Bug caught: execution never read the page decisions, so "Update" created a second page and then
+    // failed to give it the URL the first page still held ("Page URL ... already exists").
+    [$page, $session] = migrationAssistantReimportFixture('update');
+    $pageCount = Page::query()->count();
+
+    executeImportPlanJob($session);
+    $session->refresh();
+
+    expect($session->failure_reason)->toBeNull()
+        ->and($session->result_summary['errors'] ?? null)->toBe([])
+        ->and($session->status)->toBe(ImportSessionStatus::Completed)
+        ->and($session->result_summary['pages_updated'] ?? null)->toBe(1)
+        ->and($session->result_summary['pages_created'] ?? null)->toBe(0)
+        ->and(Page::query()->count())->toBe($pageCount)
+        ->and($page->fresh()?->name)->toBe('Exported name')
+        ->and(PageUrl::query()->where('url', '/re-imported')->pluck('pageable_id')->all())->toBe([$page->getKey()])
+        // A rollback deletes what the report lists, so an updated page must not be in it.
+        ->and($session->result_summary['created_page_ids'] ?? null)->toBe([]);
+});
+
+it('writes nothing for a re-imported page marked skip', function (): void {
+    [$page, $session] = migrationAssistantReimportFixture('skip');
+    $pageCount = Page::query()->count();
+
+    executeImportPlanJob($session);
+    $session->refresh();
+
+    expect($session->status)->toBe(ImportSessionStatus::Completed)
+        ->and($session->result_summary['errors'] ?? null)->toBe([])
+        ->and($session->result_summary['pages_skipped'] ?? null)->toBe(1)
+        ->and(Page::query()->count())->toBe($pageCount)
+        ->and($page->fresh()?->name)->toBe('Edited since export');
+});
+
+it('refuses to update a page the importer may not edit', function (): void {
+    [$page, $session] = migrationAssistantReimportFixture('update');
+    $package = resolve(PackageReader::class)->read(Storage::disk('local')->path('migration-assistant/imports/uploads/test-session/re-import.zip'));
+    $map = new ResolutionMapBuilder(resolve(RelationMatchResolverRegistry::class))->build($package->payload);
+    test()->actingAs(User::factory()->create());
+
+    $report = new PageImportService()->import($package, $map, pageDecisions: $session->page_decisions ?? []);
+
+    expect($report->errors)->toHaveCount(1)
+        ->and($report->errors[0])->toContain(__('migration-assistant::imports.update_page_forbidden'))
+        ->and($report->updatedPageIds)->toBe([])
+        ->and($page->fresh()?->name)->toBe('Edited since export');
+});
+
+it('creates nothing when there is no page left to update', function (): void {
+    [$page, $session] = migrationAssistantReimportFixture('update');
+    $page->delete();
+    $pagesBefore = Page::query()->count();
+
+    executeImportPlanJob($session);
+
+    $summary = $session->fresh()?->result_summary;
+
+    expect(data_get($summary, 'errors.0', ''))->toContain(__('migration-assistant::imports.update_page_missing'))
+        ->and($summary['pages_updated'] ?? null)->toBe(0)
+        ->and(Page::query()->count())->toBe($pagesBefore);
+});
+
+it('leaves a matching page on another site alone', function (string $match): void {
+    // Bug caught: matching without the target site would overwrite another site's page.
+    [$page, $session] = migrationAssistantReimportFixture('update');
+    $otherSite = Site::factory()->hasSiteDomains()->create();
+    DB::table($page->getTable())->where('id', $page->getKey())->update([
+        'site_id' => $otherSite->getKey(),
+        ...($match === 'url' ? ['uuid' => (string) Str::uuid()] : []),
+    ]);
+    DB::table((new PageUrl)->getTable())->where('pageable_type', $page->getMorphClass())->where('pageable_id', $page->getKey())->update([
+        'site_id' => $otherSite->getKey(),
+        ...($match === 'uuid' ? ['url' => '/moved-elsewhere'] : []),
+    ]);
+    $pagesBefore = Page::query()->count();
+
+    executeImportPlanJob($session);
+
+    $summary = $session->fresh()?->result_summary;
+
+    expect(data_get($summary, 'errors.0', ''))->toContain(__('migration-assistant::imports.update_page_missing'))
+        ->and($summary['pages_updated'] ?? null)->toBe(0)
+        ->and($page->fresh()?->name)->toBe('Edited since export')
+        ->and(Page::query()->count())->toBe($pagesBefore);
+})->with(['uuid', 'url']);
+
+it('reports an import that only updated pages as an update', function (): void {
+    $summary = ['pages_created' => 0, 'pages_updated' => 2];
+
+    expect(DescribeImportResultAction::run($summary))->toBe('2 pages updated')
+        ->and(DescribeImportResultAction::importedNothing($summary))->toBeFalse();
+});
+
+/**
+ * Exports a page that has a URL, edits it, and queues a re-import of the export with one decision.
+ *
+ * @return array{Page, ImportSession}
+ */
+function migrationAssistantReimportFixture(string $action): array
+{
+    Notification::fake();
+    Storage::fake('local');
+    config()->set('migration-assistant.disk', 'local');
+    config()->set('migration-assistant.paths.exports', 'framework/testing/page-export-' . uniqid());
+
+    $site = Site::factory()->hasSiteDomains()->create();
+    $language = Language::factory()->create();
+    $page = Page::factory()->recycle($site)->create(['name' => 'Exported name']);
+    PageUrl::factory()->create([
+        'site_id' => $site->getKey(),
+        'language_id' => $language->getKey(),
+        'pageable_type' => $page->getMorphClass(),
+        'pageable_id' => $page->getKey(),
+        'url' => '/re-imported',
+        'type' => null,
+    ]);
+    $initiator = migrationAssistantGlobalQueueActor();
+
+    $archive = new PageExportService()->exportPages([$page->getKey()], new ExportOptions(includeMedia: false));
+    $relative = 'migration-assistant/imports/uploads/test-session/re-import.zip';
+    Storage::disk('local')->makeDirectory(dirname($relative));
+    copy($archive, Storage::disk('local')->path($relative));
+    unlink($archive);
+    $payload = resolve(PackageReader::class)->read(Storage::disk('local')->path($relative))->payload;
+    $map = new ResolutionMapBuilder(resolve(RelationMatchResolverRegistry::class))->build($payload);
+    $rows = new BuildPageReviewRowsAction()->run(resolve(PackageReader::class)->read(Storage::disk('local')->path($relative)), $map);
+    $page->update(['name' => 'Edited since export']);
+
+    $session = ImportSession::query()->create([
+        'uuid' => (string) Str::uuid(),
+        'user_id' => $initiator->getKey(),
+        'kind' => ImportSessionKind::PageImport,
+        'status' => ImportSessionStatus::Queued,
+        'source_package_path' => $relative,
+        'resolution_map' => $map->toArray(),
+        'page_decisions' => [$rows[0]->uuid => ['action' => $action]],
+    ]);
+
+    return [$page, $session];
+}
+
 function executeImportPlanJob(ImportSession $session): void
 {
     new ExecuteImportPlanJob(executeImportPlanSessionKey($session))->handle(
@@ -1017,6 +1162,7 @@ it('refuses a database source handoff when the schema changed since preview', fu
             expect($exception->getMessage())->toBe('RuntimeException: import_failed')
                 ->and($exception->getPrevious())->toBeNull();
         }
+
         expect($executor->executions)->toBe(0);
     } finally {
         $schema->dropIfExists('import_dispatch_source');
@@ -1054,10 +1200,10 @@ it('keeps query bindings out of the queued database import failure reason', func
     try {
         executeImportPlanJob($session);
         throw new LogicException('Expected the executor to fail.');
-    } catch (RuntimeException $exception) {
-        expect($exception->getMessage())->not->toContain('synthetic-secret-binding')
-            ->and($exception->getPrevious())->toBeNull()
-            ->and((string) $exception)->not->toContain('synthetic-secret-binding')
+    } catch (RuntimeException $runtimeException) {
+        expect($runtimeException->getMessage())->not->toContain('synthetic-secret-binding')
+            ->and($runtimeException->getPrevious())->toBeNull()
+            ->and((string) $runtimeException)->not->toContain('synthetic-secret-binding')
             ->and($session->refresh()->failure_reason)->toContain('QueryException')->not->toContain('synthetic-secret-binding');
     }
 });

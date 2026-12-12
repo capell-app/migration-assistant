@@ -13,18 +13,22 @@ use Capell\MigrationAssistant\Contracts\MigrationAssistantContextResolver;
 use Capell\MigrationAssistant\Contracts\MigrationAssistantRowContributor;
 use Capell\MigrationAssistant\Contracts\NullMigrationAssistantContextResolver;
 use Capell\MigrationAssistant\Contracts\NullMigrationAssistantRowContributor;
+use Capell\MigrationAssistant\Data\PageReviewRow;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use RuntimeException;
 use Throwable;
 use UnexpectedValueException;
 
 /**
- * Applies a read page-export package to the local database, writing new
- * Page records into the given target context.
+ * Applies a read page-export package to the local database, writing Page
+ * records into the given target context.
  *
  * Write flow per transaction:
- *   1. Pass 1 — create a Page row per descriptor, recording source-id → local-id.
+ *   1. Pass 1 — per descriptor, create a Page, update the matching one or skip it,
+ *      as the reviewed page decision says, recording source-id → local-id.
  *   2. Pass 2 — rewrite parent_id using the source→local table.
  *   3. Per-page — restore owned PageUrl rows and rebind Media owners.
  */
@@ -35,14 +39,19 @@ final readonly class PageImportService
         private MigrationAssistantRowContributor $rowContributor = new NullMigrationAssistantRowContributor,
     ) {}
 
+    /**
+     * @param  array<array-key, mixed>  $pageDecisions  Reviewed decisions keyed by page envelope uuid; a page without one is created.
+     */
     public function import(
         PackageReadResult $package,
         ResolutionMap $resolutionMap,
         ?int $targetContextId = null,
         ?int $authorizedSiteId = null,
         ?int $mediaImportSessionId = null,
+        array $pageDecisions = [],
     ): ImportExecutionReport {
         $created = [];
+        $updated = [];
         $skipped = 0;
         $errors = [];
         $structuredErrors = [];
@@ -54,7 +63,9 @@ final readonly class PageImportService
             $resolutionMap,
             $authorizedSiteId,
             $mediaImportSessionId,
+            $pageDecisions,
             &$created,
+            &$updated,
             &$skipped,
             &$errors,
             &$structuredErrors,
@@ -66,7 +77,9 @@ final readonly class PageImportService
                 $resolutionMap,
                 $authorizedSiteId,
                 $mediaImportSessionId,
+                $pageDecisions,
                 &$created,
+                &$updated,
                 &$skipped,
                 &$errors,
                 &$structuredErrors,
@@ -77,6 +90,8 @@ final readonly class PageImportService
                 $descriptorsByPath = [];
                 /** @var array<int|string, int|string> $sourceIdToLocalId */
                 $sourceIdToLocalId = [];
+                /** @var array<int|string, int|string> $replacedByLocalId Updated page → the row it was matched as. */
+                $replacedByLocalId = [];
 
                 foreach ($package->payload as $entryPath => $contents) {
                     if (! str_starts_with($entryPath, 'pages/')) {
@@ -87,14 +102,26 @@ final readonly class PageImportService
                         $descriptor = $this->decode($contents);
                         $descriptorsByPath[$entryPath] = $descriptor;
 
-                        $pageId = $this->writePage($descriptor, $resolutionMap, $authorizedSiteId);
-                        if ($pageId === null) {
+                        $action = $this->decidedAction($descriptor, $pageDecisions);
+                        $attributes = $action === PageReviewRow::ACTION_SKIP
+                            ? null
+                            : $this->preparedAttributes($descriptor, $resolutionMap, $authorizedSiteId);
+                        if ($attributes === null) {
                             $skipped++;
 
                             continue;
                         }
 
-                        $created[] = $pageId;
+                        if ($action === PageReviewRow::ACTION_UPDATE) {
+                            $existing = $this->matchingPage($descriptor, $attributes['site_id']);
+                            $pageId = $this->updatePage($existing, $attributes);
+                            $updated[] = $pageId;
+                            $replacedByLocalId[$pageId] = $existing->id;
+                        } else {
+                            $pageId = $this->writePage($descriptor, $attributes, $authorizedSiteId);
+                            $created[] = $pageId;
+                        }
+
                         $sourceId = $this->extractSourceId($descriptor);
                         if ($sourceId !== null) {
                             $sourceIdToLocalId[$sourceId] = $pageId;
@@ -111,10 +138,16 @@ final readonly class PageImportService
                         continue;
                     }
 
+                    $replaced = $replacedByLocalId[$localId] ?? null;
+
                     try {
-                        $this->remapParent($localId, $descriptor, $sourceIdToLocalId);
-                        $urlsCreated += $this->restorePageUrls($localId, $descriptor);
-                        $mediaReassigned += $this->rebindMedia($localId, $descriptor, $resolutionMap, $mediaImportSessionId);
+                        // An updated page keeps its place in the page tree.
+                        if ($replaced === null) {
+                            $this->remapParent($localId, $descriptor, $sourceIdToLocalId);
+                        }
+
+                        $urlsCreated += $this->restorePageUrls($localId, $descriptor, $replaced);
+                        $mediaReassigned += $this->rebindMedia($localId, $descriptor, $resolutionMap, $mediaImportSessionId, $replaced);
                     } catch (Throwable $e) {
                         $this->recordError($errors, $structuredErrors, $entryPath, 'owned-relations', $e);
                     }
@@ -129,6 +162,7 @@ final readonly class PageImportService
                 pageUrlsCreated: $urlsCreated,
                 mediaReassigned: $mediaReassigned,
                 structuredErrors: $structuredErrors,
+                updatedPageIds: $updated,
             );
         }, $targetContextId);
     }
@@ -157,8 +191,23 @@ final readonly class PageImportService
 
     /**
      * @param  array<string, mixed>  $descriptor
+     * @param  array<array-key, mixed>  $pageDecisions
      */
-    private function writePage(array $descriptor, ResolutionMap $map, ?int $authorizedSiteId = null): int|string|null
+    private function decidedAction(array $descriptor, array $pageDecisions): string
+    {
+        $uuid = $descriptor['uuid'] ?? null;
+        $action = is_string($uuid) ? data_get($pageDecisions[$uuid] ?? null, 'action') : null;
+
+        return is_string($action) ? $action : PageReviewRow::ACTION_CREATE;
+    }
+
+    /**
+     * The attributes a descriptor may write, or null when its site, layout or type did not resolve.
+     *
+     * @param  array<string, mixed>  $descriptor
+     * @return array<string, mixed>|null
+     */
+    private function preparedAttributes(array $descriptor, ResolutionMap $map, ?int $authorizedSiteId): ?array
     {
         $attributes = is_array($descriptor['attributes'] ?? null) ? $descriptor['attributes'] : [];
         $shared = is_array($descriptor['shared_relations'] ?? null) ? $descriptor['shared_relations'] : [];
@@ -247,6 +296,15 @@ final readonly class PageImportService
             $attributes['visible_from'] = PublishSentinel::draftValue();
         }
 
+        return $attributes;
+    }
+
+    /**
+     * @param  array<string, mixed>  $descriptor
+     * @param  array<string, mixed>  $attributes
+     */
+    private function writePage(array $descriptor, array $attributes, ?int $authorizedSiteId): int
+    {
         $page = new Page;
         $page->forceFill($attributes);
         $page->save();
@@ -257,7 +315,109 @@ final readonly class PageImportService
             $this->writeTranslations($page, $descriptor);
         }
 
-        return $page->getKey();
+        return $page->id;
+    }
+
+    /**
+     * The one page on the target site that is the exported page: the same page by uuid, or the
+     * page that holds one of its canonical URLs.
+     *
+     * @param  array<string, mixed>  $descriptor
+     */
+    private function matchingPage(array $descriptor, mixed $siteId): Page
+    {
+        $uuid = $descriptor['uuid'] ?? null;
+        $ids = is_string($uuid) && $uuid !== ''
+            ? Page::query()->where('site_id', $siteId)->where('uuid', $uuid)->pluck('id')->all()
+            : [];
+
+        foreach ($this->exportedPageUrls($descriptor) as $url) {
+            if (($url['type'] ?? null) !== null) {
+                continue;
+            }
+
+            array_push($ids, ...PageUrl::query()
+                ->where('pageable_type', (new Page)->getMorphClass())
+                ->where('site_id', $siteId)
+                ->where('language_id', $url['language_id'] ?? null)
+                ->where('url', $url['url'] ?? null)
+                ->whereNull('type')
+                ->pluck('pageable_id')
+                ->all());
+        }
+
+        $pages = Page::query()->whereKey($ids)->where('site_id', $siteId)->get();
+
+        throw_if($pages->isEmpty(), RuntimeException::class, (string) __('migration-assistant::imports.update_page_missing'));
+        throw_if($pages->count() > 1, RuntimeException::class, (string) __('migration-assistant::imports.update_page_ambiguous'));
+
+        return $pages->firstOrFail();
+    }
+
+    /**
+     * Writes the exported fields onto an existing page. Its site, place in the tree, admin
+     * settings and publication dates are not the package's to change.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    private function updatePage(Page $page, array $attributes): int
+    {
+        throw_unless(Gate::allows('update', $page), RuntimeException::class, (string) __('migration-assistant::imports.update_page_forbidden'));
+
+        unset(
+            $attributes['site_id'],
+            $attributes['parent_id'],
+            $attributes['admin'],
+            $attributes['visible_from'],
+            $attributes['visible_until'],
+        );
+
+        if ($page->forceFill($attributes)->save()) {
+            return $page->id;
+        }
+
+        // A drafting context cancels the save and stages a copy with the same uuid instead.
+        return Page::query()
+            ->where('site_id', $page->site_id)
+            ->where('uuid', $page->uuid)
+            ->whereKeyNot($page->id)
+            ->firstOrFail()
+            ->id;
+    }
+
+    /**
+     * @param  array<string, mixed>  $descriptor
+     * @return list<array<array-key, mixed>>
+     */
+    private function exportedPageUrls(array $descriptor): array
+    {
+        $pageUrls = data_get($descriptor, 'owned_relations.page_urls');
+
+        return is_array($pageUrls) ? array_values(array_filter($pageUrls, is_array(...))) : [];
+    }
+
+    /**
+     * An updated page keeps the addresses it has: an exported one is added only when the page
+     * does not hold it and, for a canonical address, has none in that language.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  list<int|string>  $pageIds
+     */
+    private function pageAlreadyAddressed(array $attributes, array $pageIds): bool
+    {
+        return PageUrl::query()
+            ->where('pageable_type', $attributes['pageable_type'])
+            ->whereIn('pageable_id', $pageIds)
+            ->where('site_id', $attributes['site_id'])
+            ->where('language_id', $attributes['language_id'] ?? null)
+            ->where(function (Builder $query) use ($attributes): void {
+                $query->where('url', $attributes['url'] ?? null);
+
+                if (($attributes['type'] ?? null) === null) {
+                    $query->orWhereNull('type');
+                }
+            })
+            ->exists();
     }
 
     /**
@@ -338,19 +498,17 @@ final readonly class PageImportService
     /**
      * @param  array<string, mixed>  $descriptor
      */
-    private function restorePageUrls(int|string $localId, array $descriptor): int
+    private function restorePageUrls(int|string $localId, array $descriptor, int|string|null $replacedPageId): int
     {
-        $ownedRelations = is_array($descriptor['owned_relations'] ?? null) ? $descriptor['owned_relations'] : [];
-        $pageUrls = is_array($ownedRelations['page_urls'] ?? null) ? $ownedRelations['page_urls'] : [];
         $page = Page::query()->findOrFail($localId);
         $count = 0;
 
-        foreach ($pageUrls as $urlAttributes) {
-            if (! is_array($urlAttributes)) {
+        foreach ($this->exportedPageUrls($descriptor) as $urlAttributes) {
+            $attributes = $this->restorablePageUrlAttributes($urlAttributes, $page);
+
+            if ($replacedPageId !== null && $this->pageAlreadyAddressed($attributes, [$localId, $replacedPageId])) {
                 continue;
             }
-
-            $attributes = $this->restorablePageUrlAttributes($urlAttributes, $page);
 
             // Creating the page's translations already derives its address, so restoring the exported row must
             // adopt that row rather than add a second one with the same address.
@@ -397,7 +555,7 @@ final readonly class PageImportService
     /**
      * @param  array<string, mixed>  $descriptor
      */
-    private function rebindMedia(int|string $localId, array $descriptor, ResolutionMap $map, ?int $mediaImportSessionId): int
+    private function rebindMedia(int|string $localId, array $descriptor, ResolutionMap $map, ?int $mediaImportSessionId, int|string|null $replacedPageId): int
     {
         $bindings = is_array($descriptor['media_bindings'] ?? null) ? $descriptor['media_bindings'] : [];
         $count = 0;
@@ -420,6 +578,12 @@ final readonly class PageImportService
             $media = Media::query()->findOrFail($localMediaId);
             $page = Page::query()->withoutGlobalScopes()->findOrFail($localId);
             $owner = $media->model;
+
+            // The updated page's own media stays where it is.
+            if ($replacedPageId !== null && $media->model_type === (new Page)->getMorphClass() && (string) $media->model_id === (string) $replacedPageId) {
+                continue;
+            }
+
             $sameSite = $owner instanceof Page && (string) $owner->site_id === (string) $page->site_id;
             $ownedByImport = $owner instanceof ImportSession && $mediaImportSessionId !== null
                 && $owner->id === $mediaImportSessionId;

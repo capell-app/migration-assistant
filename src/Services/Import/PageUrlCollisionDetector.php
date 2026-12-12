@@ -19,7 +19,8 @@ final class PageUrlCollisionDetector implements PageCollisionDetector
     {
         foreach ($urls as $urlData) {
             $url = $urlData['url'];
-            $siteId = $urlData['site_id'] ?? $resolvedSiteId;
+            // The exported site ID belongs to the source install; the resolved one is this install's.
+            $siteId = $resolvedSiteId ?? $urlData['site_id'];
             $languageId = $urlData['language_id'];
 
             $query = DB::table(TableName::resolve('page_urls'))

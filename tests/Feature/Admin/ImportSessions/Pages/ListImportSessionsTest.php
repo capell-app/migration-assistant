@@ -73,11 +73,11 @@ it('lists imports in words a site owner reads, with the reference kept out of th
         ->assertDontSee(Str::limit($empty->uuid, 8, ''));
 });
 
-it('files import history under System with its wizards as tabs above the table', function (): void {
+it('files import history under Settings with its wizards as tabs above the table', function (): void {
     $labels = collect(ImportSessionResource::getSubNavigation())->map(fn (mixed $item): string => $item instanceof NavigationItem ? PlainLabel::from($item->getLabel()) : '')->all();
 
     expect(ImportSessionResource::getNavigationLabel())->toBe('Import history')
-        ->and(ImportSessionResource::getNavigationGroup()->getLabel())->toBe('System')
+        ->and(ImportSessionResource::getNavigationGroup()->getLabel())->toBe('Settings')
         ->and(ImportSessionResource::getSubNavigationPosition())->toBe(SubNavigationPosition::Top)
         ->and($labels[0] ?? null)->toBe('Import history');
 });

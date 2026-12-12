@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Actions\CreateImportRollbackReportAction;
 use Capell\MigrationAssistant\Data\ExportOptions;
@@ -444,4 +446,40 @@ it('explains a rejected rollback without changing its target', function (): void
     expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]))->toBe(1);
     expect(Artisan::output())->toContain((string) __('migration-assistant::commands.rollback_execute.rejected'))
         ->and(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
+});
+
+it('overwrites an existing page from the console only with --update-existing', function (): void {
+    // Bug caught: the console took the suggested "update" for a page nobody had reviewed.
+    $relativeExportDirectory = 'framework/testing/console-import-update-export-' . Str::random(8);
+    $relativeImportDirectory = 'framework/testing/console-import-update-' . Str::random(8);
+    config()->set('migration-assistant.paths.exports', $relativeExportDirectory);
+    config()->set('migration-assistant.paths.imports', $relativeImportDirectory);
+
+    $site = Site::factory()->hasSiteDomains()->create();
+    $language = Language::factory()->create();
+    $page = Page::factory()->recycle($site)->create(['name' => 'Exported name']);
+    PageUrl::factory()->create([
+        'site_id' => $site->getKey(),
+        'language_id' => $language->getKey(),
+        'pageable_type' => $page->getMorphClass(),
+        'pageable_id' => $page->getKey(),
+        'url' => '/console-re-imported',
+        'type' => null,
+    ]);
+    $archivePath = resolve(PageExportService::class)->exportPages([migrationAssistantConsoleModelIntKey($page)], new ExportOptions(includeMedia: false));
+    $page->update(['name' => 'Edited since export']);
+    $actor = migrationAssistantConsoleRollbackActor();
+    Permission::findOrCreate(MigrationAssistantPermission::PageImport->value);
+    $actor->givePermissionTo(MigrationAssistantPermission::PageImport->value);
+    $arguments = ['archive' => $archivePath, '--sync' => true, '--actor' => migrationAssistantConsoleModelStringKey($actor)];
+
+    expect(Artisan::call('migration-assistant:import', $arguments))->toBe(0)
+        ->and(Artisan::output())->toContain('--update-existing')
+        ->and($page->fresh()?->name)->toBe('Edited since export');
+
+    expect(Artisan::call('migration-assistant:import', [...$arguments, '--update-existing' => true]))->toBe(0)
+        ->and($page->fresh()?->name)->toBe('Exported name');
+
+    File::deleteDirectory(storage_path('app/' . $relativeExportDirectory));
+    File::deleteDirectory(storage_path('app/' . $relativeImportDirectory));
 });

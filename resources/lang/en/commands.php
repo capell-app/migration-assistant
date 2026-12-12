@@ -38,6 +38,7 @@ return [
         'actor_not_found' => 'No user matches the --actor ID, so nothing was imported. Check the ID and run the command again.',
         'actor_denied' => 'The --actor user is not allowed to import pages, so nothing was imported. Give the user the page import permission or name another user.',
         'completed' => 'Import session :session is :status.',
+        'existing_skipped' => 'Pages that already exist here are skipped: :count. Run the import again with --update-existing to overwrite them.',
     ],
     'rollback_report' => [
         'description' => 'Show the rollback report for a Migration Assistant import session.',

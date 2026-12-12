@@ -35,8 +35,8 @@ final class MigrationAssistantPermissionsContribution implements DeclaresPermiss
         return new PermissionSetData(array_map(
             static fn (string $key): PermissionData => new PermissionData(
                 key: $key,
-                label: (string) __('capell-migration-assistant::permissions.labels.' . self::translationKey($key)),
-                group: (string) __('capell-migration-assistant::permissions.groups.' . self::translationKey($key)),
+                label: (string) __('migration-assistant::permissions.labels.' . self::translationKey($key)),
+                group: (string) __('migration-assistant::permissions.groups.' . self::translationKey($key)),
             ),
             self::KEYS,
         ));

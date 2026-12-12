@@ -124,8 +124,13 @@ final class ExecuteImportPlanJob implements ShouldQueue
 
             $this->assertNoBlockingUnresolvedReferences($package, $map, $session->kind);
 
-            $report = $this->importerFor($session->kind, $pageImporter, $siteImporter)
-                ->import($package, $map, $this->targetContextId($session), mediaImportSessionId: $session->id);
+            $importer = $this->importerFor($session->kind, $pageImporter, $siteImporter);
+            $targetContextId = $this->targetContextId($session);
+            $pageDecisions = is_array($session->page_decisions) ? $session->page_decisions : [];
+            // The two importers order their parameters differently, so each is called as its own type.
+            $report = $importer instanceof SiteImportService
+                ? $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions)
+                : $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions);
 
             $failureReason = $report->isSuccess() ? null : implode(' / ', array_slice($report->errors, 0, 5));
 

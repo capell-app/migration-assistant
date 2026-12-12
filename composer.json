@@ -2,7 +2,7 @@
     "name": "capell-app/migration-assistant",
     "description": "Review, validate and import Capell page and site packages into another install, with a saved session for each import.",
     "type": "library",
-    "license": "proprietary",
+    "license": "MIT",
     "require": {
         "php": "^8.4",
         "capell-app/admin": "^1.0.78",

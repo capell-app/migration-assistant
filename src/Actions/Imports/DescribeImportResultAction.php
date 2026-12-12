@@ -35,6 +35,7 @@ final class DescribeImportResultAction
         // Literal keys keep every count label visible to the translation drift check.
         $parts = array_filter([
             $counts['pages'] > 0 ? trans_choice('migration-assistant::imports.history.result.pages', $counts['pages'], ['count' => $counts['pages']]) : null,
+            $counts['updated'] > 0 ? trans_choice('migration-assistant::imports.history.result.updated', $counts['updated'], ['count' => $counts['updated']]) : null,
             $counts['media'] > 0 ? trans_choice('migration-assistant::imports.history.result.media', $counts['media'], ['count' => $counts['media']]) : null,
             $counts['sites'] > 0 ? trans_choice('migration-assistant::imports.history.result.sites', $counts['sites'], ['count' => $counts['sites']]) : null,
             $counts['domains'] > 0 ? trans_choice('migration-assistant::imports.history.result.domains', $counts['domains'], ['count' => $counts['domains']]) : null,
@@ -48,12 +49,13 @@ final class DescribeImportResultAction
 
     /**
      * @param  array<array-key, mixed>  $summary
-     * @return array{pages: int, media: int, sites: int, domains: int, links: int}
+     * @return array{pages: int, updated: int, media: int, sites: int, domains: int, links: int}
      */
     private static function counts(array $summary): array
     {
         return [
             'pages' => self::count($summary, 'pages_imported', 'pages_created'),
+            'updated' => self::count($summary, 'pages_updated'),
             'media' => self::count($summary, 'media_ingested', 'media_reassigned'),
             'sites' => self::listCount($summary, 'created_site_ids'),
             'domains' => self::listCount($summary, 'created_site_domain_ids'),

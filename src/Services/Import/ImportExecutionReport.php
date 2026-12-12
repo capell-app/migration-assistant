@@ -21,6 +21,7 @@ final readonly class ImportExecutionReport
      * @param  array<int, int|string>  $createdPageIds
      * @param  array<int, int|string>  $createdSiteIds
      * @param  array<int, int|string>  $createdSiteDomainIds
+     * @param  array<int, int|string>  $updatedPageIds  Existing pages written to; a rollback must not delete them.
      */
     public function __construct(
         public int $pagesCreated,
@@ -32,6 +33,7 @@ final readonly class ImportExecutionReport
         public array $createdSiteIds = [],
         public array $createdSiteDomainIds = [],
         public array $structuredErrors = [],
+        public array $updatedPageIds = [],
     ) {}
 
     public function isSuccess(): bool
@@ -46,10 +48,12 @@ final readonly class ImportExecutionReport
     {
         return [
             'pages_created' => $this->pagesCreated,
+            'pages_updated' => count($this->updatedPageIds),
             'pages_skipped' => $this->pagesSkipped,
             'page_urls_created' => $this->pageUrlsCreated,
             'media_reassigned' => $this->mediaReassigned,
             'created_page_ids' => $this->createdPageIds,
+            'updated_page_ids' => $this->updatedPageIds,
             'created_site_ids' => $this->createdSiteIds,
             'created_site_domain_ids' => $this->createdSiteDomainIds,
             'errors' => $this->errors,
