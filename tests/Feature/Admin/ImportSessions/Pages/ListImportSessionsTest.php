@@ -60,7 +60,7 @@ it('lists imports in words a site owner reads, with the reference kept out of th
 
     Livewire::test(ListImportSessions::class)
         ->assertSee('Import history')
-        ->assertSee('Every page and site import brought into this website')
+        ->assertSee(__('migration-assistant::imports.history.description'))
         ->assertSee('3 pages, 1 media file, 1 site')
         ->assertSee('Nothing imported')
         ->assertSee('Not run yet')
