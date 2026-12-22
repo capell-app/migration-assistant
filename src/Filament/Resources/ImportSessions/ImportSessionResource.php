@@ -8,7 +8,6 @@ use BackedEnum;
 use Capell\Admin\Enums\NavigationGroupEnum;
 use Capell\Admin\Filament\Concerns\HasConfiguredTable;
 use Capell\Admin\Filament\Concerns\HasNavigationBadge;
-use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Contracts\ImportSessionSubNavigationExtender;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Filament\Pages\ImportSitesPage;
@@ -22,7 +21,6 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Schema as SchemaFacade;
 use Override;
 
 class ImportSessionResource extends Resource
@@ -39,6 +37,9 @@ class ImportSessionResource extends Resource
     protected static string|BackedEnum|null $activeNavigationIcon = Heroicon::ArrowPath;
 
     protected static ?string $recordTitleAttribute = 'uuid';
+
+    /** Import job records stay out of the admin-wide search so they cannot bury content. */
+    protected static bool $isGloballySearchable = false;
 
     /** Import history and the two import wizards show as tabs above the content, keeping the table full width. */
     protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Top;
@@ -90,12 +91,6 @@ class ImportSessionResource extends Resource
     public static function canAccess(): bool
     {
         return static::shouldRegisterWithPanel() && parent::canAccess();
-    }
-
-    #[Override]
-    public static function canGloballySearch(): bool
-    {
-        return SchemaFacade::hasTable(TableName::resolve('import_sessions')) && parent::canGloballySearch();
     }
 
     /**
