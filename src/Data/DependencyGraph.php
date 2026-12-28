@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Data;
 
+use Capell\Core\Models\Media;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -21,12 +22,14 @@ final readonly class DependencyGraph
      * @param  array<int, Model>  $sites
      * @param  array<string, array<string, Model>>  $sharedRelations  type => [ref => model]
      * @param  array<string, array{path: string, checksum: string, model: Model}>  $media  ref => descriptor
+     * @param  array<string, array{path: string, checksum: string, file_name: string, mime_type: string, size: int}>  $uploads  stored path => descriptor
      */
     public function __construct(
         public array $pages,
         public array $sites,
         public array $sharedRelations,
         public array $media,
+        public array $uploads = [],
     ) {}
 
     public function pageCount(): int
@@ -47,7 +50,9 @@ final readonly class DependencyGraph
         $counts = [];
 
         foreach ($this->sharedRelations as $type => $models) {
-            $counts[$type] = count($models);
+            if ($type !== Media::class) {
+                $counts[$type] = count($models);
+            }
         }
 
         if ($this->media !== []) {

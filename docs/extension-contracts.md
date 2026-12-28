@@ -163,6 +163,75 @@ final class ExamplePageCollisionDetectorImplementation implements \Capell\Migrat
 app()->bind(\Capell\MigrationAssistant\Contracts\PageCollisionDetector::class, ExamplePageCollisionDetectorImplementation::class);
 ```
 
+<!-- example: contract Capell\MigrationAssistant\Contracts\ImportTargetGuard -->
+
+```php
+<?php
+declare(strict_types=1);
+final class ExampleImportTargetGuardImplementation implements \Capell\MigrationAssistant\Contracts\ImportTargetGuard
+{
+    /** Refuses with an ImportExecutionAuthorizationException that says what to do when the draft takes no more changes. */
+    public function holdOpen(int $targetContextId): void
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+    /** Leaves out the pages of drafts that were thrown away. */
+    public function withoutDiscarded(\Illuminate\Database\Eloquent\Builder $pages): \Illuminate\Database\Eloquent\Builder
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+}
+
+app()->bind(\Capell\MigrationAssistant\Contracts\ImportTargetGuard::class, ExampleImportTargetGuardImplementation::class);
+```
+
+<!-- example: contract Capell\MigrationAssistant\Contracts\PageDraftCopier -->
+
+```php
+<?php
+declare(strict_types=1);
+final class ExamplePageDraftCopierImplementation implements \Capell\MigrationAssistant\Contracts\PageDraftCopier
+{
+    /**
+     * The copy of a live page in the draft the import goes to, with its own words and web addresses, made when
+     * the draft has none yet. The import writes everything to that copy, so visitors see nothing of it before the
+     * draft is published. Return null when no draft is open, or when the page is a draft copy already.
+     */
+    public function copyFor(\Capell\Core\Models\Page $page): ?\Capell\Core\Models\Page
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+}
+
+app()->bind(\Capell\MigrationAssistant\Contracts\PageDraftCopier::class, ExamplePageDraftCopierImplementation::class);
+```
+
+<!-- example: contract Capell\MigrationAssistant\Contracts\PageImportDestination -->
+
+```php
+<?php
+declare(strict_types=1);
+final class ExamplePageImportDestinationImplementation implements \Capell\MigrationAssistant\Contracts\PageImportDestination
+{
+    /** Whether an import that starts now is kept apart, instead of going straight to Pages. */
+    public function keepsImportsApart(): bool
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+    /**
+     * Where the pages of a finished import are and what to do next, or null when they went to Pages.
+     *
+     * @param  int  $pages  How many of the pages the import wrote are still there.
+     */
+    public function describe(\Capell\MigrationAssistant\Models\ImportSession $session, int $pages): ?\Capell\MigrationAssistant\Data\ImportDestinationData
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+}
+
+app()->bind(\Capell\MigrationAssistant\Contracts\PageImportDestination::class, ExamplePageImportDestinationImplementation::class);
+```
+
 <!-- example: contract Capell\MigrationAssistant\Contracts\PageImportTargetResolver -->
 
 ```php

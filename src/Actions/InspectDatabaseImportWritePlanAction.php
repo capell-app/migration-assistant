@@ -11,6 +11,7 @@ use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Support\DatabaseServerIdentity;
 use Capell\MigrationAssistant\Support\DatabaseSourceIdentity;
 use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
+use Capell\MigrationAssistant\Support\PageTreeTurn;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -97,7 +98,7 @@ final class InspectDatabaseImportWritePlanAction
 
         ksort($targets);
         $storage = [];
-        foreach (self::STORAGE_TABLES as $table) {
+        foreach (array_filter([...self::STORAGE_TABLES, PageTreeTurn::table(array_keys($targets))]) as $table) {
             $storage[$table] = $this->identifier($writer->getTablePrefix() . TableName::resolve($table));
         }
 
@@ -131,10 +132,16 @@ final class InspectDatabaseImportWritePlanAction
 
         $readTables = array_values(array_unique([...$readerProof['tables'], ...$writerProof['tables']]));
         sort($readTables, SORT_STRING);
-        foreach (array_unique([...$readTables, ...$sourceTables, ...$writeTables, $storage['database_source_label_locks']]) as $table) {
+        $plannedTables = array_values(array_unique([...$readTables, ...$sourceTables, ...$writeTables, $storage['database_source_label_locks']]));
+        $unreadable = array_values(array_diff($plannedTables, $readerProof['tables']));
+        if ($unreadable !== []) {
+            throw InPlaceDatabaseRefusalReason::Visibility->exception((string) __('migration-assistant::commands.in_place.reader_lacks', ['tables' => implode(', ', $unreadable)]));
+        }
+
+        foreach ($plannedTables as $table) {
             $definition = $inspector->selectOne('SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [$writer->getDatabaseName(), $table]);
-            if ($definition === null || data_get($definition, 'TABLE_TYPE') !== 'BASE TABLE' || data_get($definition, 'ENGINE') !== 'InnoDB' || ! in_array($table, $readerProof['tables'], true)) {
-                throw InPlaceDatabaseRefusalReason::Visibility->exception('Every planned application table must be an InnoDB base table readable by the restricted reader.');
+            if ($definition === null || data_get($definition, 'TABLE_TYPE') !== 'BASE TABLE' || data_get($definition, 'ENGINE') !== 'InnoDB') {
+                throw InPlaceDatabaseRefusalReason::Visibility->exception('Every planned application table must be an InnoDB base table.');
             }
         }
 
@@ -165,11 +172,13 @@ final class InspectDatabaseImportWritePlanAction
 
         // Raw account and grant rows stay ephemeral. Only this digest is persisted or displayed.
         unset($readerProof['account'], $writerProof['account']);
-        $digest = hash('sha256', json_encode([$identity, $inspectorPrincipal['digest'], DatabaseSourceIdentity::tuple($logical), DatabaseSourceIdentity::tuple($readerName), DatabaseSourceIdentity::tuple($writerName), $reader->getTablePrefix(), $writer->getTablePrefix(), $configuration, $readerProof, $writerProof, $columns, $foreignKeys, $triggers], JSON_THROW_ON_ERROR));
+        $settled = [$identity, $inspectorPrincipal['digest'], DatabaseSourceIdentity::tuple($logical), DatabaseSourceIdentity::tuple($readerName), DatabaseSourceIdentity::tuple($writerName), $reader->getTablePrefix(), $writer->getTablePrefix(), $configuration, $readerProof, $writerProof];
+        $digest = hash('sha256', json_encode([...$settled, $columns, $foreignKeys, $triggers], JSON_THROW_ON_ERROR));
+        $settledDigest = hash('sha256', json_encode([...$settled, $triggers], JSON_THROW_ON_ERROR));
 
         $physicalIdentity->assertPinned($handles, $inspector, $reader, $writer);
 
-        return new DatabaseImportWritePlan($logical, $readerName, $writerName, $sourceTables, $targets, $storage, $readTables, $configurationKeys, $digest, $executionMode, $serverSeries);
+        return new DatabaseImportWritePlan($logical, $readerName, $writerName, $sourceTables, $targets, $storage, $readTables, $configurationKeys, $digest, $executionMode, $serverSeries, $settledDigest);
     }
 
     private function assertReadOnlyInspector(Connection $inspector, Connection $reader): void
@@ -237,7 +246,9 @@ final class InspectDatabaseImportWritePlanAction
             $metadata = $metadataReader && $grant->TABLE_SCHEMA === 'mysql' && in_array($grant->TABLE_NAME, ['procs_priv', 'proxies_priv', 'roles_mapping', 'func'], true);
             $allowed = $grant->PRIVILEGE_TYPE === 'SELECT' || ($application && in_array($grant->TABLE_NAME, $writeTables, true) && in_array($grant->PRIVILEGE_TYPE, ['INSERT', 'UPDATE', 'DELETE'], true));
             if ((! $application && ! $metadata) || ! $allowed || $grant->IS_GRANTABLE !== 'NO') {
-                throw InPlaceDatabaseRefusalReason::Privilege->exception('A database privilege exceeds the in-place table allowlist.');
+                $right = implode(' on ', array_filter([$grant->PRIVILEGE_TYPE, $grant->TABLE_NAME], is_string(...)));
+
+                throw InPlaceDatabaseRefusalReason::Privilege->exception((string) __('migration-assistant::commands.in_place.right_not_allowed', ['right' => $right]));
             }
 
             if ($application) {
@@ -247,12 +258,21 @@ final class InspectDatabaseImportWritePlanAction
             $normalised[] = (array) $grant;
         }
 
+        $missing = [];
         foreach ($writeTables as $table) {
-            foreach (['SELECT', 'INSERT', 'UPDATE', 'DELETE'] as $privilege) {
-                if (! in_array(['TABLE_SCHEMA' => $connection->getDatabaseName(), 'TABLE_NAME' => $table, 'PRIVILEGE_TYPE' => $privilege, 'IS_GRANTABLE' => 'NO'], $normalised, true)) {
-                    throw InPlaceDatabaseRefusalReason::Privilege->exception('The restricted writer lacks a planned table privilege.');
-                }
+            $lacks = array_filter(['SELECT', 'INSERT', 'UPDATE', 'DELETE'], static fn (string $privilege): bool => ! in_array(['TABLE_SCHEMA' => $connection->getDatabaseName(), 'TABLE_NAME' => $table, 'PRIVILEGE_TYPE' => $privilege, 'IS_GRANTABLE' => 'NO'], $normalised, true));
+            if ($lacks !== []) {
+                $missing[implode(', ', $lacks)][] = $table;
             }
+        }
+
+        if ($missing !== []) {
+            $rights = [];
+            foreach ($missing as $named => $without) {
+                $rights[] = (string) __('migration-assistant::commands.in_place.rights_on_tables', ['rights' => $named, 'tables' => implode(', ', $without)]);
+            }
+
+            throw InPlaceDatabaseRefusalReason::Privilege->exception((string) __('migration-assistant::commands.in_place.writer_lacks', ['rights' => implode('; ', $rights)]));
         }
 
         $tables = array_values(array_unique($tables));

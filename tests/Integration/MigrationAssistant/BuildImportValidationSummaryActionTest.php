@@ -193,7 +193,8 @@ it('keeps concrete live URL and low confidence decisions visible without making 
         [$ref => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => $site->getKey()]],
     );
 
-    expect($summary->warnings)->toHaveCount(2)
+    // The file also holds no words, which adds one warning for the page and one for its age.
+    expect($summary->warnings)->toHaveCount(4)
         ->and(implode(' ', $summary->warnings))->toContain('Imported', $ref, '9876', '30%')
         ->and($summary->blockingErrors)->toBe([])
         ->and($summary->isClean())->toBeTrue()

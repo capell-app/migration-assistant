@@ -69,6 +69,12 @@ class ImportSessionResource extends Resource
         return NavigationGroupEnum::Settings;
     }
 
+    /** @return array{section: string, about: string} how Capell's Settings screen lists this screen */
+    public static function settingsScreen(): array
+    {
+        return ['section' => 'running_the_site', 'about' => (string) __('migration-assistant::imports.settings_screen_about')];
+    }
+
     #[Override]
     public static function getPluralModelLabel(): string
     {

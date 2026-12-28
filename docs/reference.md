@@ -66,6 +66,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `ImportSessionExecutor`
 - `ImportSessionSubNavigationExtender`
 - `ImportSourceReader`
+- `ImportTargetGuard`
 - `MigrationAssistantContextResolver`
 - `MigrationAssistantRowContributor`
 - `NullMigrationAssistantContextResolver`
@@ -73,6 +74,8 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `NullPageCollisionDetector`
 - `NullPageImportTargetResolver`
 - `PageCollisionDetector`
+- `PageDraftCopier`
+- `PageImportDestination`
 - `PageImportTargetResolver`
 - `PathAwareImportSourceReader`
 - `SafeDatabaseFailureContext`
@@ -110,6 +113,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `AdvancePageImportToValidationAction`
 - `AuthorizeExternalPageImportTargetAction`
 - `BindMigrationArchiveUploadAction`
+- `DescribeImportDestinationAction`
 - `DescribeImportResultAction`
 - `DispatchPageImportAction`
 - `ExecuteExternalPageImportAction`
@@ -144,9 +148,12 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `ExternalImportPreview`
 - `ExternalImportReadResult`
 - `ExternalPageImportTargetData`
+- `ImportDestinationData`
 - `ImportRecoveryStatusData`
 - `ImportRetentionReportData`
 - `ImportValidationSummary`
+- `ImportedPageContents`
+- `ImportedWords`
 - `ExternalPageImportExecutionResult`
 - `PageImportDecisionData`
 - `PageImportStatusData`
@@ -207,7 +214,11 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 
 ### Blade views
 
+- `packages/migration-assistant/resources/views/pages/import-destination.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-notes.blade.php`
 - `packages/migration-assistant/resources/views/pages/import-pages.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-session-destination.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-session-notes.blade.php`
 
 
 ## Data Model

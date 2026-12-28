@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Actions\Imports;
 
 use Capell\MigrationAssistant\Actions\BuildImportValidationSummaryAction;
+use Capell\MigrationAssistant\Actions\BuildPageReviewRowsAction;
 use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Data\PageReviewRow;
@@ -78,11 +79,13 @@ final class AdvancePageImportToValidationAction
         $pageDecisions = $this->sanitizedPageDecisions($decisionData->pageDecisions);
         $relationDecisions = $this->sanitizedRelationDecisions($decisionData->relationDecisions);
 
-        $summary = (new BuildImportValidationSummaryAction)->run(
+        // Resolved, so that a package's own address check counts here as it does when the pages are listed.
+        $summary = new BuildImportValidationSummaryAction(resolve(BuildPageReviewRowsAction::class))->run(
             package: $package,
             map: $resolutionMap,
             pageDecisions: $pageDecisions,
             relationDecisions: $relationDecisions,
+            targetContextId: $session->targetContextId(),
         );
 
         $confirmationExpected = ResolvePageImportConfirmationTargetAction::run($session);

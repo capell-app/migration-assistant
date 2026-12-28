@@ -15,6 +15,7 @@ enum MigrationAssistantPermission: string
     case ImportSessionRetry = 'import-session.retry';
     case ImportSessionLegalHold = 'import-session.legal-hold';
     case ImportSessionRollback = 'import-session.rollback';
+    case ViewImportPagesPage = 'View:ImportPagesPage';
 
     /**
      * @return list<string>

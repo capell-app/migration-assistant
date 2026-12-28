@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions;
 
+use Capell\Core\Contracts\Permissions\UserAccess;
+use Capell\Core\Enums\Install\InstallMode;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Guard;
@@ -14,6 +17,10 @@ final class AuthorizeInPlaceRollbackActorAction
 {
     public function handle(string $reader, Model $actor): bool
     {
+        if (InstallMode::isEmbedded()) {
+            return $actor instanceof Authenticatable && resolve(UserAccess::class)->isGlobalAdministrator($actor);
+        }
+
         $tables = config('permission.table_names');
         if (! is_array($tables) || ! is_scalar($actor->getKey())) {
             return false;

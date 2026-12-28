@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Models\Language;
 use Capell\MigrationAssistant\Data\PageReviewRow;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
@@ -31,6 +32,7 @@ function writeSiteImportWizardPackage(string $absolutePath, string $pageUuid, in
         'id' => $sourceSiteId,
         'attributes' => [
             'name' => 'Imported Site',
+            'language_id' => Language::factory()->create()->getKey(),
             'status' => true,
             'default' => false,
         ],

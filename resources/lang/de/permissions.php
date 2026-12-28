@@ -13,6 +13,7 @@ return [
         'import-session_retry' => 'Importsitzung wiederholen',
         'import-session_rollback' => 'Importsitzung zurücksetzen',
         'import-session_legal-hold' => 'Importsitzung unter Legal Hold stellen',
+        'View_ImportPagesPage' => 'Seite „Seiten importieren“ öffnen',
     ],
     'groups' => [
         'page_export' => 'Seite',
@@ -24,5 +25,6 @@ return [
         'import-session_retry' => 'Importsitzung',
         'import-session_rollback' => 'Importsitzung',
         'import-session_legal-hold' => 'Importsitzung',
+        'View_ImportPagesPage' => 'Seite',
     ],
 ];

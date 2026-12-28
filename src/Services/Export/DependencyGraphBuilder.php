@@ -12,6 +12,7 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\MigrationAssistant\Data\DependencyGraph;
 use Capell\MigrationAssistant\Data\ExportOptions;
+use Capell\MigrationAssistant\Support\UploadedPicture;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Storage;
@@ -32,7 +33,8 @@ final class DependencyGraphBuilder
      */
     public function build(Collection $pages, Collection $sites, ExportOptions $options): DependencyGraph
     {
-        $pages->loadMissing(['pageUrls']);
+        // A file without pictures still says that the pages have some.
+        $pages->loadMissing(['blueprint', 'media', 'pageUrls', 'terms.taxonomy', ...($options->includeTranslations ? ['translations'] : [])]);
 
         /** @var array<string, array<string, Model>> $shared */
         $shared = [];
@@ -50,11 +52,17 @@ final class DependencyGraphBuilder
 
         $media = $options->includeMedia ? $this->collectMedia($pages) : [];
 
+        // The bytes alone do not say which page a picture is on, nor its text in each language.
+        foreach ($media as $ref => $descriptor) {
+            $shared[Media::class][$ref] = $descriptor['model'];
+        }
+
         return new DependencyGraph(
             pages: $pages->all(),
             sites: $sites->all(),
             sharedRelations: $shared,
             media: $media,
+            uploads: $options->includeMedia ? $this->collectUploads($pages) : [],
         );
     }
 
@@ -151,8 +159,6 @@ final class DependencyGraphBuilder
         $descriptors = [];
 
         foreach ($pages as $page) {
-            $page->loadMissing('media');
-
             foreach ($page->getRelation('media') as $mediaRow) {
                 /** @var Media $mediaRow */
                 $ref = $this->refFor(Media::class, $mediaRow);
@@ -162,8 +168,7 @@ final class DependencyGraphBuilder
                 }
 
                 $disk = $mediaRow->disk ?? 'public';
-                $path = sprintf('%s/%s', $mediaRow->id, $mediaRow->file_name);
-                $absolutePath = Storage::disk($disk)->path($path);
+                $absolutePath = Storage::disk($disk)->path($mediaRow->getPathRelativeToRoot());
 
                 if (! is_file($absolutePath)) {
                     continue;
@@ -175,6 +180,41 @@ final class DependencyGraphBuilder
                     'model' => $mediaRow,
                 ];
             }
+        }
+
+        return $descriptors;
+    }
+
+    /**
+     * Pictures added with "Upload a file". The page keeps only the path, so no media record leads to them.
+     *
+     * @param  Collection<int, Page>  $pages
+     * @return array<string, array{path: string, checksum: string, file_name: string, mime_type: string, size: int}>
+     */
+    private function collectUploads(Collection $pages): array
+    {
+        $descriptors = [];
+
+        foreach ($pages as $page) {
+            $path = UploadedPicture::pathIn($page->attributesToArray()['meta'] ?? null);
+
+            if ($path === null || isset($descriptors[$path]) || ! UploadedPicture::isStoredPath($path)) {
+                continue;
+            }
+
+            $absolutePath = Storage::disk(UploadedPicture::DISK)->path($path);
+
+            if (! is_file($absolutePath)) {
+                continue;
+            }
+
+            $descriptors[$path] = [
+                'path' => $absolutePath,
+                'checksum' => 'sha256-' . hash_file('sha256', $absolutePath),
+                'file_name' => basename($path),
+                'mime_type' => (string) mime_content_type($absolutePath),
+                'size' => (int) filesize($absolutePath),
+            ];
         }
 
         return $descriptors;

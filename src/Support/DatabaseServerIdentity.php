@@ -39,6 +39,7 @@ final class DatabaseServerIdentity
 
             return ['mariadb', $id . ':' . $port, data_get($row, 'database_name')];
         }
+
         $row = $select('SELECT @@server_uuid AS server_id, DATABASE() AS database_name');
 
         return ['mysql', data_get($row, 'server_id'), data_get($row, 'database_name')];
@@ -56,9 +57,10 @@ final class DatabaseServerIdentity
     public static function pgsqlIdentity(Closure $select): array
     {
         $privilege = data_get($select("SELECT has_function_privilege(current_user, 'pg_control_system()', 'EXECUTE') AS allowed"), 'allowed');
-        if ($privilege !== true && $privilege !== 1 && $privilege !== 't' && $privilege !== '1') {
+        if (! in_array($privilege, [true, 1, 't', '1'], true)) {
             throw new ImportRefusedException((string) __('migration-assistant::imports.pgsql_identity_privilege'));
         }
+
         $row = $select('SELECT system_identifier::text AS server_id, current_database() AS database_name FROM pg_control_system()');
 
         return ['pgsql', data_get($row, 'server_id'), data_get($row, 'database_name')];
@@ -69,7 +71,16 @@ final class DatabaseServerIdentity
     {
         $decoded = is_string($stored) ? json_decode($stored, true) : $stored;
 
-        return is_array($decoded) && $decoded === DatabaseSourceIdentity::tuple($connection);
+        if (! is_array($decoded)) {
+            return false;
+        }
+
+        // MySQL and PostgreSQL give a stored JSON object back with its keys in an order of their own.
+        $current = DatabaseSourceIdentity::tuple($connection);
+        ksort($decoded);
+        ksort($current);
+
+        return $decoded === $current;
     }
 
     public static function forConnection(string $name): string
@@ -83,6 +94,7 @@ final class DatabaseServerIdentity
                 if (! is_string($file)) {
                     throw new InvalidArgumentException('Unable to identify the SQLite database.');
                 }
+
                 if ($file === '') {
                     $pdo = $connection->getPdo();
                     self::$memoryDatabases ??= new WeakMap;
@@ -97,6 +109,7 @@ final class DatabaseServerIdentity
 
                 return hash('sha256', 'sqlite:' . $file);
             }
+
             if (in_array($driver, ['mysql', 'mariadb'], true)) {
                 [$family, $server, $database] = self::mysqlIdentity(static fn (string $sql): mixed => $connection->selectOne($sql));
             } elseif ($driver === 'pgsql') {
@@ -104,6 +117,7 @@ final class DatabaseServerIdentity
             } else {
                 throw new InvalidArgumentException('The database driver cannot report a safe server identity.');
             }
+
             if ((! is_string($server) && ! is_int($server)) || ! is_string($database) || $database === '') {
                 throw new InvalidArgumentException('The database server identity is unavailable.');
             }

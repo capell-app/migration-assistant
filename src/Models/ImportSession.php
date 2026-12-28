@@ -119,6 +119,20 @@ class ImportSession extends Model implements Userstampable
         return $this->hasMany(ImportRollbackReport::class);
     }
 
+    /** The draft or other place this import writes into, when it does not write straight to the site. */
+    public function targetContextId(): ?int
+    {
+        foreach (['target_id', 'workspace_id'] as $column) {
+            $id = $this->getRawOriginal($column);
+
+            if (is_numeric($id)) {
+                return (int) $id;
+            }
+        }
+
+        return null;
+    }
+
     #[Override]
     protected function casts(): array
     {

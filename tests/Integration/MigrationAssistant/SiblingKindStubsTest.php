@@ -15,6 +15,11 @@ use Capell\MigrationAssistant\Services\Import\Resolvers\MatchResolution;
 use Capell\MigrationAssistant\Services\Import\SiteImportService;
 use Illuminate\Support\Str;
 
+beforeEach(function (): void {
+    // An import runs as the person who started it, and only somebody who may add sites brings a new one.
+    test()->actingAsAdmin();
+});
+
 it('imports a site package and delegates page writes through imported site refs', function (): void {
     $language = Language::factory()->english()->create();
     $type = Blueprint::factory()->site()->create();

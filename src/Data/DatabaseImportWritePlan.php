@@ -8,6 +8,7 @@ use Capell\MigrationAssistant\Actions\InspectDatabaseImportWritePlanAction;
 use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Support\DatabaseImportWriteGuard;
 use Capell\MigrationAssistant\Support\InPlaceMariaDbSeries;
+use Capell\MigrationAssistant\Support\PageTreeTurn;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +35,8 @@ final readonly class DatabaseImportWritePlan
         public string $proofDigest,
         public string $executionMode = 'explicit-profiles',
         public string $serverSeries = '10.11',
+        /** The proof without the columns and foreign keys of the tables, which an update may add to. Null in an earlier plan. */
+        public ?string $settledDigest = null,
     ) {
         if (! in_array($serverSeries, InPlaceMariaDbSeries::SUPPORTED, true)) {
             throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place write plan.');
@@ -48,7 +51,12 @@ final readonly class DatabaseImportWritePlan
             throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place execution mode.');
         }
 
-        unset($data['execution_mode']);
+        $settledDigest = $data['settled_digest'] ?? null;
+        if (array_key_exists('settled_digest', $data) && (! is_string($settledDigest) || preg_match('/\A[a-f0-9]{64}\z/D', $settledDigest) !== 1)) {
+            throw InPlaceDatabaseRefusalReason::Invalid->exception('Invalid in-place write plan.');
+        }
+
+        unset($data['execution_mode'], $data['settled_digest']);
         $keys = array_keys($data);
         sort($keys);
         if ($keys !== ['capability', 'configuration_keys', 'logical_connection', 'proof_digest', 'read_tables', 'reader_connection', 'source_tables', 'storage', 'targets', 'version', 'writer_connection'] || $data['version'] !== 1 || ! is_string($data['capability'])) {
@@ -90,13 +98,13 @@ final readonly class DatabaseImportWritePlan
 
         $storage = self::stringMap($data['storage']);
 
-        return new self($data['logical_connection'], $data['reader_connection'], $data['writer_connection'], $sourceTables, $targets, $storage, $readTables, $configurationKeys, $data['proof_digest'], $executionMode, $serverSeries);
+        return new self($data['logical_connection'], $data['reader_connection'], $data['writer_connection'], $sourceTables, $targets, $storage, $readTables, $configurationKeys, $data['proof_digest'], $executionMode, $serverSeries, is_string($settledDigest) ? $settledDigest : null);
     }
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
-        return ['version' => 1, 'capability' => self::capability($this->serverSeries, $this->executionMode), 'logical_connection' => $this->logicalConnection, 'reader_connection' => $this->readerConnection, 'writer_connection' => $this->writerConnection, 'source_tables' => $this->sourceTables, 'targets' => $this->targets, 'storage' => $this->storage, 'read_tables' => $this->readTables, 'configuration_keys' => $this->configurationKeys, 'proof_digest' => $this->proofDigest, ...($this->executionMode === 'dedicated-process' ? ['execution_mode' => $this->executionMode] : [])];
+        return ['version' => 1, 'capability' => self::capability($this->serverSeries, $this->executionMode), 'logical_connection' => $this->logicalConnection, 'reader_connection' => $this->readerConnection, 'writer_connection' => $this->writerConnection, 'source_tables' => $this->sourceTables, 'targets' => $this->targets, 'storage' => $this->storage, 'read_tables' => $this->readTables, 'configuration_keys' => $this->configurationKeys, 'proof_digest' => $this->proofDigest, ...($this->executionMode === 'dedicated-process' ? ['execution_mode' => $this->executionMode] : []), ...($this->settledDigest === null ? [] : ['settled_digest' => $this->settledDigest])];
     }
 
     public function digest(): string
@@ -106,10 +114,37 @@ final readonly class DatabaseImportWritePlan
 
     public function assertUnchanged(): void
     {
-        $current = resolve(InspectDatabaseImportWritePlanAction::class)->handle($this->logicalConnection, $this->readerConnection, $this->writerConnection, array_keys($this->targets), $this->configurationKeys, $this->executionMode, $this->sourceTables);
-        if (! hash_equals($this->digest(), $current->digest())) {
-            throw InPlaceDatabaseRefusalReason::PlanChanged->exception('The in-place physical write plan changed since preview.');
+        if (! hash_equals($this->digest(), $this->inspectAgain()->digest())) {
+            throw InPlaceDatabaseRefusalReason::PlanChanged->exception((string) __('migration-assistant::commands.in_place.changed_since_plan'));
         }
+    }
+
+    /**
+     * The plan to undo this import with. A plan from before Core took turns for page changes does not name the table of
+     * those turns, so it can never match an account that may write there now. Today's plan then takes its place: it
+     * proves today's rights in the same way, and has to write to the very tables the import wrote to.
+     *
+     * The same goes for a plan whose tables only got other columns or foreign keys in an update. Each row is still compared
+     * with what was imported. Any other difference leaves the recorded plan, which then refuses.
+     */
+    public function forUndo(): self
+    {
+        $turns = PageTreeTurn::table(array_keys($this->targets));
+        $named = $turns === null || isset($this->storage[$turns]);
+        if ($named && $this->settledDigest === null) {
+            return $this;
+        }
+
+        $today = $this->inspectAgain();
+        if ($named) {
+            return [$today->targets, $today->storage, $today->sourceTables, $today->serverSeries, $today->settledDigest] === [$this->targets, $this->storage, $this->sourceTables, $this->serverSeries, $this->settledDigest] ? $today : $this;
+        }
+
+        if ([$today->targets, array_diff_key($today->storage, [$turns => true]), $today->sourceTables, $today->serverSeries] !== [$this->targets, $this->storage, $this->sourceTables, $this->serverSeries]) {
+            throw InPlaceDatabaseRefusalReason::PlanChanged->exception((string) __('migration-assistant::commands.in_place.changed_since_import'));
+        }
+
+        return $today;
     }
 
     /** @param class-string<Model> $class */
@@ -194,5 +229,10 @@ final readonly class DatabaseImportWritePlan
         }
 
         return $strings;
+    }
+
+    private function inspectAgain(): self
+    {
+        return resolve(InspectDatabaseImportWritePlanAction::class)->handle($this->logicalConnection, $this->readerConnection, $this->writerConnection, array_keys($this->targets), $this->configurationKeys, $this->executionMode, $this->sourceTables);
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Providers;
 
 use Capell\Admin\Contracts\Backup\PageExporter;
+use Capell\Core\Enums\BlueprintSubjectEnum;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Site;
@@ -124,8 +125,9 @@ final class MigrationAssistantServiceProvider extends AbstractPackageServiceProv
                 $registry = new RelationMatchResolverRegistry;
                 $registry->register('layouts', new KeyedMatchResolver(Layout::class, scopeToSite: true));
                 $registry->register('layouts', new FingerprintMatchResolver(Layout::class, scopeToSite: true));
-                $registry->register('blueprints', new KeyedMatchResolver(Blueprint::class));
-                $registry->register('blueprints', new FingerprintMatchResolver(Blueprint::class));
+                // Only pages bring their type along. Types of sites, themes and widgets use the same keys.
+                $registry->register('blueprints', new KeyedMatchResolver(Blueprint::class, type: BlueprintSubjectEnum::Page->value));
+                $registry->register('blueprints', new FingerprintMatchResolver(Blueprint::class, type: BlueprintSubjectEnum::Page->value));
                 $registry->register('sites', new KeyedMatchResolver(Site::class, keyColumn: 'slug'));
                 // A page export ships its site's domains; resolve them to the target site's own domains.
                 $registry->register('site-domains', new KeyedMatchResolver(SiteDomain::class, keyColumn: 'domain', nameColumn: null, scopeToSite: true));

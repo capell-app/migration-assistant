@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions\Imports;
 
+use Capell\Admin\Support\Permissions\CapellAbility;
+use Capell\Core\Contracts\Permissions\UserAccess;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
@@ -32,17 +34,13 @@ final class ActorCanStartPageImportAction
 
         try {
             if (SiteAccess::forActor($actor)->isGlobal()) {
-                return method_exists($actor, 'can') && $actor->can(MigrationAssistantPermission::PageImport->value) === true;
+                return CapellAbility::allowsFor($actor, MigrationAssistantPermission::PageImport->value);
             }
 
-            if (! method_exists($actor, 'getAssignedSiteIds') || ! method_exists($actor, 'hasPermissionForSite')) {
-                return false;
-            }
-
-            $siteIds = collect($actor->getAssignedSiteIds())->all();
+            $siteIds = resolve(UserAccess::class)->assignedSiteIds($actor)->all();
 
             foreach (Site::query()->whereKey($siteIds)->get() as $site) {
-                if ($actor->hasPermissionForSite($site, MigrationAssistantPermission::PageImport->value) === true) {
+                if (CapellAbility::allowsOnSite($actor, MigrationAssistantPermission::PageImport->value, $site)) {
                     return true;
                 }
             }

@@ -7,6 +7,7 @@ namespace Capell\MigrationAssistant\Actions;
 use Capell\MigrationAssistant\Data\ImportValidationSummary;
 use Capell\MigrationAssistant\Data\PageReviewRow;
 use Capell\MigrationAssistant\Data\RelationResolveRow;
+use Capell\MigrationAssistant\Services\Import\ImportPreviewNotes;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
 use Capell\MigrationAssistant\Services\Import\ResolutionMap;
 use Illuminate\Support\Facades\Date;
@@ -18,7 +19,8 @@ use JsonException;
  * stored on `import_sessions.validation_results` and drives the final
  * confirmation gate before dispatch.
  *
- * Pure — no DB writes. Collisions for pages are derived from the already
+ * Pure — no DB writes. It also lists what the file cannot bring along, page by page, so nobody
+ * finds out after the import. Collisions for pages are derived from the already
  * computed {@see PageReviewRow} set so no extra queries fire here.
  */
 final readonly class BuildImportValidationSummaryAction
@@ -34,12 +36,14 @@ final readonly class BuildImportValidationSummaryAction
     /**
      * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $pageDecisions
      * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $relationDecisions
+     * @param  int|null  $targetContextId  The draft the import will write into, if any.
      */
     public function run(
         PackageReadResult $package,
         ResolutionMap $map,
         array $pageDecisions,
         array $relationDecisions,
+        ?int $targetContextId = null,
     ): ImportValidationSummary {
         $reviewRows = $this->buildPageReviewRows->run($package, $map);
 
@@ -47,8 +51,15 @@ final readonly class BuildImportValidationSummaryAction
         [$relationsBuckets, $relationBlockers, $relationWarnings] = $this->summarizeRelations($map, $relationDecisions);
         $mediaBuckets = $this->summarizeMedia($package, $map);
 
+        $actions = [];
+
+        foreach ($reviewRows as $row) {
+            $actions[$row->uuid] = $pageDecisions[$row->uuid]['action'] ?? $row->suggestedAction;
+        }
+
+        $preview = resolve(ImportPreviewNotes::class)->for($package, $map, $actions, $targetContextId);
         $warnings = array_values(array_filter(
-            array_merge($pageWarnings, $relationWarnings),
+            array_merge($pageWarnings, $relationWarnings, $preview['warnings']),
             static fn (string $entry): bool => $entry !== '',
         ));
 
@@ -56,7 +67,7 @@ final readonly class BuildImportValidationSummaryAction
             pages: $pagesBuckets,
             relations: $relationsBuckets,
             media: $mediaBuckets,
-            blockingErrors: array_values(array_merge($pageBlockers, $relationBlockers)),
+            blockingErrors: array_values(array_merge($pageBlockers, $relationBlockers, $preview['blocking'])),
             warnings: $warnings,
             generatedAt: Date::now()->toIso8601String(),
         );

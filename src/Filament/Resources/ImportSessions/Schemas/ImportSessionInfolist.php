@@ -60,6 +60,12 @@ class ImportSessionInfolist
                 ->schema([
                     ViewEntry::make('result_summary')
                         ->view('capell-admin::components.exchanger.import-session-result'),
+                    ViewEntry::make('result_destination')
+                        ->hiddenLabel()
+                        ->view('migration-assistant::pages.import-session-destination'),
+                    ViewEntry::make('result_notes')
+                        ->hiddenLabel()
+                        ->view('migration-assistant::pages.import-session-notes'),
                 ])
                 ->visible(fn (ImportSession $record): bool => is_array($record->result_summary) && $record->result_summary !== []),
             Section::make(__('migration-assistant::rollback.reports'))

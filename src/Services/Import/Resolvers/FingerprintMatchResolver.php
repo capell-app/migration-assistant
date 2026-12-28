@@ -45,11 +45,13 @@ final readonly class FingerprintMatchResolver implements MatchResolver
      * @param  bool  $scopeToSite  restrict candidates to $siteId plus records with a null
      *                             site_id. Only enable for models with a nullable site_id
      *                             column (e.g. Layout) — never for models without one.
+     * @param  string|null  $type  only match records with this value in their `type` column
      */
     public function __construct(
         private string $modelClass,
         private array $schemaColumns = ['admin', 'meta'],
         private bool $scopeToSite = false,
+        private ?string $type = null,
     ) {}
 
     public function resolve(array $descriptor, ?int $siteId = null): ?MatchResolution
@@ -70,6 +72,10 @@ final readonly class FingerprintMatchResolver implements MatchResolver
         $query = $this->modelClass::query()
             ->select(array_values(array_unique([$keyName, ...$this->schemaColumns])))
             ->orderBy($keyName);
+
+        if ($this->type !== null) {
+            $query->where('type', $this->type);
+        }
 
         if ($this->scopeToSite) {
             $query->where(function (Builder $query) use ($siteId): void {

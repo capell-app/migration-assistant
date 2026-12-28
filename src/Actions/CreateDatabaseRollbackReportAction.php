@@ -90,7 +90,8 @@ final class CreateDatabaseRollbackReportAction
             }
 
             $entry['mapping'] = $change->source?->mapping;
-            $entry['after_hash'] = hash('sha256', json_encode($model->getAttributes(), JSON_THROW_ON_ERROR));
+            $entry['columns'] = RollbackProvenance::comparedColumns($model);
+            $entry['after_hash'] = RollbackProvenance::afterHash($model, $entry['columns']);
             $entry['operation'] = $change->beforeImage === null ? 'created' : 'updated';
             $type = $entry['type'];
             $counts[$type] ??= ['created' => 0, 'updated' => 0];
@@ -100,8 +101,7 @@ final class CreateDatabaseRollbackReportAction
             $entries[] = $entry;
         }
 
-        // Role assignments come last, after the users and roles they connect. A rollback keeps each grant unless it
-        // removes that user or role.
+        // Role assignments come last, after the users and roles they connect. A rollback keeps each grant.
         foreach ($rolePairs as $pair) {
             $mapping = $pair['mapping'] ?? null;
             if ($mapping !== null) {
@@ -126,7 +126,7 @@ final class CreateDatabaseRollbackReportAction
             }
 
             $seen[$entry['id']] = true;
-            // The rollback keeps a grant whose user and role remain, so each one is left for the operator; it counts while
+            // The rollback keeps every grant, so each one is left for the operator; it counts while
             // the row is there.
             [$privileged, $roleName] = $roleAccess[(string) $pair['role_id']] ??= $this->roleGivesAdminAccess($connection, $pair['role_id']);
             $replace = [

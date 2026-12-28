@@ -40,6 +40,7 @@ final readonly class PageReviewRow
         public string $collisionState,
         public array $conflictMessages,
         public string $suggestedAction,
+        public ?string $siteName = null,
     ) {}
 
     /**
@@ -53,6 +54,7 @@ final readonly class PageReviewRow
             'primary_url' => $this->primaryUrl,
             'resolved_site_id' => $this->resolvedSiteId,
             'site_ref' => $this->siteRef,
+            'site_name' => $this->siteName,
             'urls' => $this->urls,
             'collision_state' => $this->collisionState,
             'conflict_messages' => $this->conflictMessages,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Policies;
 
 use Capell\Admin\Support\SiteScope;
+use Capell\Core\Contracts\Permissions\UserAccess;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -46,42 +47,19 @@ class ImportSessionPolicy
 
     private function isGlobalAdmin(Authenticatable $user): bool
     {
-        if ($this->hasDeclaredPublicMethod($user, 'isGlobalAdmin')) {
-            try {
-                if ($user->isGlobalAdmin() === true) {
-                    return true;
-                }
-            } catch (Throwable) {
-                return false;
-            }
-        }
-
-        if ($this->hasDeclaredPublicMethod($user, 'hasRole')) {
-            try {
-                return SiteScope::isGlobalActor($user);
-            } catch (Throwable) {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    private function canViewImportSessions(Authenticatable $user): bool
-    {
-        if (! $this->hasDeclaredPublicMethod($user, 'checkPermissionTo')) {
-            return false;
-        }
-
         try {
-            return $user->checkPermissionTo(MigrationAssistantPermission::ImportSessionView->value) === true;
+            return resolve(UserAccess::class)->isGlobalAdministrator($user) || SiteScope::isGlobalActor($user);
         } catch (Throwable) {
             return false;
         }
     }
 
-    private function hasDeclaredPublicMethod(Authenticatable $user, string $method): bool
+    private function canViewImportSessions(Authenticatable $user): bool
     {
-        return in_array($method, get_class_methods($user), true);
+        try {
+            return resolve(UserAccess::class)->hasPermission($user, MigrationAssistantPermission::ImportSessionView->value);
+        } catch (Throwable) {
+            return false;
+        }
     }
 }

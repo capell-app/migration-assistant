@@ -107,6 +107,38 @@ it('isolates source keys by session site and refuses targets from another site',
     expect(Page::withoutGlobalScopes()->findOrFail($second->targetId)->name)->toBe('Changed');
 });
 
+it('imports a page again after another page changed its place in the tree', function (bool $earlierVersion): void {
+    // Bug caught: a page added beneath an earlier one renumbers every later page, and each then counted as edited here.
+    $older = Page::factory()->create();
+    $site = Site::query()->whereKey($older->site_id)->firstOrFail();
+    $session = new ImportSession(['source_environment' => 'places', 'target_type' => 'site', 'target_id' => $site->id]);
+    $apply = static function (Page $page, array $row) use ($site): Page {
+        if (! $page->exists) {
+            $page->forceFill(Page::factory()->make(['site_id' => $site->id])->getAttributes());
+        }
+        $page->forceFill(['name' => $row['name']])->save();
+
+        return $page;
+    };
+    $importer = resolve(SourceKeyImporter::class);
+    $first = $importer->import($session, 'page', '1', ['name' => 'First'], Page::class, $apply);
+    $stored = Page::query()->withoutGlobalScopes()->findOrFail($first->targetId);
+    if ($earlierVersion) {
+        // Its checksum has the numbers of the tree too, so it still holds while nothing changed those.
+        $attributes = $stored->getAttributes();
+        ksort($attributes);
+        DB::table('import_source_keys')->where('target_id', (string) $first->targetId)->where('source_environment', 'places')->update(['target_checksum' => hash('sha256', json_encode($attributes, JSON_THROW_ON_ERROR))]);
+    } else {
+        Page::factory()->parent($older)->create(['site_id' => $site->id]);
+        expect($stored->fresh()?->getAttribute('_lft'))->not->toBe($stored->getAttribute('_lft'));
+    }
+
+    expect($importer->import($session, 'page', '1', ['name' => 'First'], Page::class, $apply)->outcome)->toBe('skipped')
+        ->and($importer->import($session, 'page', '1', ['name' => 'Second'], Page::class, $apply)->outcome)->toBe('updated');
+    DB::table($stored->getTable())->where('id', $stored->getKey())->update(['name' => 'Local edit']);
+    expect($importer->import($session, 'page', '1', ['name' => 'Third'], Page::class, $apply)->outcome)->toBe('conflict');
+})->with(['this version' => false, 'an earlier version' => true]);
+
 it('binds Statamic file imports to their source identity', function (): void {
     $importer = resolve(SourceKeyImporter::class);
     $apply = static function (User $user, array $row): User {

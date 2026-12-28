@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Jobs;
 
+use Capell\Core\Models\Media;
+use Capell\Core\Support\Permissions\PermissionTeamContext;
+use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\MigrationAssistant\Actions\ClaimImportSessionForExecutionAction;
 use Capell\MigrationAssistant\Actions\CreateImportRollbackReportAction;
 use Capell\MigrationAssistant\Actions\Imports\BindMigrationArchiveUploadAction;
@@ -15,7 +18,9 @@ use Capell\MigrationAssistant\Events\ImportCompleted;
 use Capell\MigrationAssistant\Events\ImportFailed;
 use Capell\MigrationAssistant\Exceptions\DatabaseImportFailureException;
 use Capell\MigrationAssistant\Exceptions\ImportExecutionAuthorizationException;
+use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
 use Capell\MigrationAssistant\Services\Import\MediaIngestService;
 use Capell\MigrationAssistant\Services\Import\PackageReader;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
@@ -24,15 +29,20 @@ use Capell\MigrationAssistant\Services\Import\ResolutionMap;
 use Capell\MigrationAssistant\Services\Import\Resolvers\MatchResolution;
 use Capell\MigrationAssistant\Services\Import\SiteImportService;
 use Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry;
+use Capell\MigrationAssistant\Support\ImportTarget;
+use Closure;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use LogicException;
 use RuntimeException;
 use Throwable;
 
@@ -117,42 +127,27 @@ final class ExecuteImportPlanJob implements ShouldQueue
             $absolutePath = Storage::disk(is_string($disk) ? $disk : 'local')->path($archivePath);
             $package = $reader->read($absolutePath);
             $map = $this->hydrateResolutionMap($session);
-            $actor = ReauthorizeImportSessionExecutionAction::run($session, $package, $map);
+            // The checks below ask what the person who started the import may do, not whoever runs the queue.
+            $actor = ReauthorizeImportSessionActorAction::run($session);
             Auth::guard()->setUser($actor);
 
-            $map = $this->ingestMediaBinaries($package, $map, $mediaIngester, $session);
+            $this->onSiteOfPages($actor, $session->kind, $package, $map, function () use ($session, $package, $map, $mediaIngester, $pageImporter, $siteImporter): void {
+                ReauthorizeImportSessionExecutionAction::run($session, $package, $map);
+                ImportTarget::mustBeOpen($session);
+                $map = $this->ingestMediaBinaries($package, $map, $mediaIngester, $session);
 
-            $this->assertNoBlockingUnresolvedReferences($package, $map, $session->kind);
+                $this->assertNoBlockingUnresolvedReferences($package, $map, $session->kind);
 
-            $importer = $this->importerFor($session->kind, $pageImporter, $siteImporter);
-            $targetContextId = $this->targetContextId($session);
-            $pageDecisions = is_array($session->page_decisions) ? $session->page_decisions : [];
-            // The two importers order their parameters differently, so each is called as its own type.
-            $report = $importer instanceof SiteImportService
-                ? $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions)
-                : $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions);
+                $importer = $this->importerFor($session->kind, $pageImporter, $siteImporter);
+                $targetContextId = $session->targetContextId();
+                $pageDecisions = is_array($session->page_decisions) ? $session->page_decisions : [];
+                // The two importers order their parameters differently, so each is called as its own type.
+                $report = $this->importOnce($session, static fn (): ImportExecutionReport => $importer instanceof SiteImportService
+                    ? $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions)
+                    : $importer->import($package, $map, $targetContextId, mediaImportSessionId: $session->id, pageDecisions: $pageDecisions));
 
-            $failureReason = $report->isSuccess() ? null : implode(' / ', array_slice($report->errors, 0, 5));
-
-            // Created identifiers must survive a rollback-report write failure;
-            // archive replay requires matching resolved rollback evidence.
-            $session->forceFill([
-                'result_summary' => $report->toArray(),
-                'status' => $report->isSuccess() ? ImportSessionStatus::Completed : ImportSessionStatus::Failed,
-                'failure_reason' => $failureReason,
-                'executed_at' => now(),
-            ])->save();
-
-            if ($report->createdModels() !== []) {
-                CreateImportRollbackReportAction::run($session, $report);
-            }
-
-            if ($report->isSuccess()) {
-                event(new ImportCompleted($session));
-                $this->deleteCompletedArchive($session);
-            } else {
-                event(new ImportFailed($session, (string) $failureReason));
-            }
+                $this->finish($session, $report);
+            });
         } catch (ImportExecutionAuthorizationException $exception) {
             $this->markFailed($session, $exception->getMessage());
 
@@ -195,16 +190,94 @@ final class ExecuteImportPlanJob implements ShouldQueue
         $this->markFailed($session, $exception instanceof DatabaseImportFailureException ? $exception->failureReason() : $exception->getMessage());
     }
 
-    private function targetContextId(ImportSession $session): ?int
+    private static function failureReason(ImportExecutionReport $report): ?string
     {
-        $targetId = $session->getRawOriginal('target_id');
-        if (is_numeric($targetId)) {
-            return (int) $targetId;
+        return $report->isSuccess() ? null : implode(' / ', array_slice($report->errors, 0, 5));
+    }
+
+    /**
+     * Roles belong to a site, and a queue worker has none selected, so somebody with a role on one
+     * site would hold no right at all. When everything goes to one site, every check runs there. It asks
+     * for the roles this person holds on that site, and gives nobody more than those.
+     *
+     * @param  Closure(): void  $run
+     */
+    private function onSiteOfPages(Authenticatable $actor, ImportSessionKind $kind, PackageReadResult $package, ResolutionMap $map, Closure $run): void
+    {
+        $siteIds = [];
+
+        foreach ($package->payload as $entryPath => $contents) {
+            $isSite = $kind === ImportSessionKind::SiteImport && str_starts_with($entryPath, 'relations/sites/');
+
+            if ($isSite || str_starts_with($entryPath, 'pages/')) {
+                $ref = data_get(json_decode($contents, true), $isSite ? 'ref' : 'shared_relations.site.ref');
+                $siteIds[] = is_string($ref) ? $map->localIdFor($ref) : null;
+            }
         }
 
-        $workspaceId = $session->getRawOriginal('workspace_id');
+        $siteId = count(array_unique($siteIds)) === 1 ? $siteIds[0] : null;
 
-        return is_numeric($workspaceId) ? (int) $workspaceId : null;
+        if ($siteId === null || config('permission.teams') !== true || PermissionTeamContext::activeTeamId() !== null || SiteAccess::forActor($actor)->isGlobal()) {
+            $run();
+
+            return;
+        }
+
+        PermissionTeamContext::run($siteId, $run, $actor instanceof Model ? $actor : null);
+    }
+
+    /**
+     * The pages and the record that they were written are stored together or not at all. Whatever
+     * fails later, and even a worker that dies, no retry finds an import that still has to run.
+     *
+     * @param  Closure(): ImportExecutionReport  $import
+     */
+    private function importOnce(ImportSession $session, Closure $import): ImportExecutionReport
+    {
+        $report = null;
+
+        try {
+            DB::transaction(static function () use ($session, $import, &$report): void {
+                $report = $import();
+
+                // Created identifiers must survive a rollback-report write failure;
+                // archive replay requires matching resolved rollback evidence.
+                $session->forceFill([
+                    'result_summary' => $report->toArray(),
+                    'status' => $report->isSuccess() ? ImportSessionStatus::Completed : ImportSessionStatus::Failed,
+                    'failure_reason' => self::failureReason($report),
+                    'executed_at' => now(),
+                ])->save();
+            });
+        } catch (Throwable $throwable) {
+            $session->refresh();
+
+            // Work that waits for the commit can still fail, and by then the pages are here.
+            if (! $report instanceof ImportExecutionReport || $session->status === ImportSessionStatus::Running) {
+                throw $throwable;
+            }
+
+            report($throwable);
+        }
+
+        return $report instanceof ImportExecutionReport ? $report : throw new LogicException('An import returns a report.');
+    }
+
+    /** What follows an import that is stored. A step that fails is reported, and the others still run. */
+    private function finish(ImportSession $session, ImportExecutionReport $report): void
+    {
+        if ($report->createdModels() !== [] && ! rescue(static fn (): ImportRollbackReport => CreateImportRollbackReportAction::run($session, $report)) instanceof ImportRollbackReport) {
+            rescue(static fn (): bool => $session->forceFill(['result_summary' => [...$session->result_summary ?? [], 'rollback_report_missing' => true]])->save());
+        }
+
+        if ($report->isSuccess()) {
+            rescue(static fn (): ?array => event(new ImportCompleted($session)));
+            rescue(fn () => $this->deleteCompletedArchive($session));
+        } else {
+            rescue(static fn (): ?array => event(new ImportFailed($session, (string) self::failureReason($report))));
+        }
+
+        rescue(fn () => $this->removeUnusedMedia($session));
     }
 
     private function importerFor(
@@ -228,9 +301,7 @@ final class ExecuteImportPlanJob implements ShouldQueue
             return;
         }
 
-        $unresolved = $kind === ImportSessionKind::SiteImport
-            ? array_values(array_diff($map->unresolved, $this->siteImportCreatedRefs($package)))
-            : $map->unresolved;
+        $unresolved = array_values(array_diff($map->unresolved, $this->refsNotNeededHere($package, $kind)));
 
         throw_if(
             $unresolved !== [],
@@ -240,9 +311,12 @@ final class ExecuteImportPlanJob implements ShouldQueue
     }
 
     /**
+     * What an import can do without: a site import creates its sites and their addresses, and pages
+     * that move to a site here take that site's addresses, not those of the website they came from.
+     *
      * @return list<string>
      */
-    private function siteImportCreatedRefs(PackageReadResult $package): array
+    private function refsNotNeededHere(PackageReadResult $package, ImportSessionKind $kind): array
     {
         $refs = [];
 
@@ -255,7 +329,7 @@ final class ExecuteImportPlanJob implements ShouldQueue
             $descriptor = json_decode($contents, true, 512, JSON_THROW_ON_ERROR);
             $ref = $descriptor['ref'] ?? null;
 
-            if (is_string($ref) && $this->isSiteImportCreatedRef($entryPath, $ref)) {
+            if (is_string($ref) && $this->isNotNeededHere($entryPath, $ref, $kind)) {
                 $refs[] = $ref;
             }
         }
@@ -263,10 +337,10 @@ final class ExecuteImportPlanJob implements ShouldQueue
         return array_values(array_unique($refs));
     }
 
-    private function isSiteImportCreatedRef(string $entryPath, string $ref): bool
+    private function isNotNeededHere(string $entryPath, string $ref, ImportSessionKind $kind): bool
     {
         if (str_starts_with($entryPath, 'relations/sites/')) {
-            return str_starts_with($ref, 'site:');
+            return $kind === ImportSessionKind::SiteImport && str_starts_with($ref, 'site:');
         }
 
         if (str_starts_with($entryPath, 'relations/site-domains/')) {
@@ -306,7 +380,11 @@ final class ExecuteImportPlanJob implements ShouldQueue
                 continue;
             }
 
-            if (array_key_exists($ref, $resolved)) {
+            // A match by itself says that a page here has this very picture. That page keeps it,
+            // so the file's own copy is stored. Only a picture somebody chose is taken from here.
+            $chosen = isset($resolved[$ref]) && ! in_array($resolved[$ref]->strategy, ['checksum', 'file_name'], true);
+
+            if ($chosen || (isset($resolved[$ref]) && ! is_string($descriptor['checksum'] ?? null))) {
                 continue;
             }
 
@@ -319,10 +397,22 @@ final class ExecuteImportPlanJob implements ShouldQueue
                 strategy: 'ingest.checksum',
                 confidence: 1.0,
             );
-            $unresolved = array_values(array_filter($unresolved, static fn (string $value): bool => $value !== $ref));
         }
 
+        // A picture that could not be stored is named in the result. The pages arrive without it.
+        $unresolved = array_values(array_filter($unresolved, static fn (string $ref): bool => ! in_array($ref, array_column($descriptors, 'ref'), true)));
+
         return new ResolutionMap(resolved: $resolved, unresolved: $unresolved);
+    }
+
+    /** Pictures of pages that were skipped, or that kept their own, stay with nobody. */
+    private function removeUnusedMedia(ImportSession $session): void
+    {
+        Media::query()
+            ->where('model_type', $session->getMorphClass())
+            ->where('model_id', $session->getKey())
+            ->get()
+            ->each(static fn (Media $media) => rescue(static fn (): ?bool => $media->delete()));
     }
 
     private function hydrateResolutionMap(ImportSession $session): ResolutionMap

@@ -13,6 +13,9 @@ Migration Assistant imports, exports, reviews, and rolls back content moves betw
 | Resolve package context    | `MigrationAssistantContextResolver`                       |
 | Detect URL/page collisions | `PageCollisionDetector`                                   |
 | Resolve page import target | `PageImportTargetResolver`                                |
+| Copy a page into a draft   | `PageDraftCopier`                                         |
+| Keep approved drafts shut  | `ImportTargetGuard`                                       |
+| Say where the pages went   | `PageImportDestination`                                   |
 | Mark relation ownership    | `OwnershipMap::register()`                                |
 
 The package ships CSV and XML readers, target mappings for `page`, `type`, and `collection`, and relation resolvers for layouts, types, sites, and media. These are integration APIs. The current admin wizard accepts Capell ZIP archives and does not expose flat-file field mapping or generic target selection.

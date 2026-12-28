@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Console\Commands;
 
+use Capell\Core\Exceptions\PageTreeBusyException;
 use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Actions\RunDedicatedImportProcessAction;
 use Capell\MigrationAssistant\Data\RollbackExecutionResultData;
+use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
@@ -22,7 +24,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
 {
     /**
      * The rollback ran without failures, but changes it cannot undo remain, so the import is not fully reversed until an
-     * operator follows the report's manual instructions. A script checking only for success must not read this as done.
+     * operator removes what has no bin and follows the report's manual instructions. A script checking only for success must not read this as done.
      */
     public const int MANUAL_STEPS_REMAIN = 3;
 
@@ -30,6 +32,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         {session : Import session ID or UUID}
         {--actor= : Authenticated user ID to authorize and audit the rollback}
         {--dry-run : Report what would be deleted without deleting records}
+        {--force : Roll back without asking first}
         {--dedicated : Roll back a dedicated-process import in a child process limited to its recorded profiles}
         {--json : Output rollback execution summary as JSON}';
 
@@ -62,11 +65,37 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             return self::FAILURE;
         }
 
+        // A real run takes pages off the site, so without --force it needs somebody who reads what it would do. Output for a
+        // script has no place for a question.
+        if ($this->mustAsk() && (! $this->input->isInteractive() || (bool) $this->option('json'))) {
+            return $this->needsForce();
+        }
+
         if ((bool) $this->option('dedicated')) {
             return $this->runDedicated($report, $sessionIdentifier);
         }
 
-        $result = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: (bool) $this->option('dry-run'));
+        try {
+            if ($this->mustAsk()) {
+                $plan = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: true);
+                if ($plan->rejected) {
+                    $this->components->error((string) __('migration-assistant::commands.rollback_execute.rejected'));
+
+                    return self::FAILURE;
+                }
+
+                $this->showPlan($plan);
+                if (! $this->isConfirmed()) {
+                    return self::FAILURE;
+                }
+
+                $report->refresh();
+            }
+
+            $result = ExecuteImportRollbackAction::run($report, actor: $actor, dryRun: (bool) $this->option('dry-run'));
+        } catch (ImportRefusedException|PageTreeBusyException $refusal) {
+            return $this->refused($refusal);
+        }
 
         if ((bool) $this->option('json')) {
             $this->line(json_encode($result->toArray(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
@@ -88,7 +117,10 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         ]));
 
         if ($result->dryRun) {
+            $this->showPlan($result);
             $this->components->warn((string) __('migration-assistant::commands.rollback_execute.dry_run'));
+        } else {
+            $this->showStaying($result);
         }
 
         if ($result->manualInstructions > 0) {
@@ -107,6 +139,102 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         return $this->exitCode($result);
     }
 
+    private function mustAsk(): bool
+    {
+        return ! (bool) $this->option('dry-run') && ! (bool) $this->option('force');
+    }
+
+    private function needsForce(): int
+    {
+        $text = (string) __('migration-assistant::commands.rollback_execute.needs_force');
+        if ((bool) $this->option('json')) {
+            $this->line(json_encode(['refused' => true, 'reason' => 'confirmation_required', 'cause' => $text], JSON_THROW_ON_ERROR));
+        } else {
+            $this->components->error($text);
+        }
+
+        return self::FAILURE;
+    }
+
+    private function showPlan(RollbackExecutionResultData $plan): void
+    {
+        $this->components->warn((string) __('migration-assistant::commands.rollback_execute.plan_pages', [
+            'binned' => $plan->pagesBinned,
+            'kept' => $plan->pagesKept,
+        ]));
+        $this->components->warn((string) __('migration-assistant::commands.rollback_execute.plan_records', [
+            'binned' => $plan->binned,
+            'kept' => count($plan->skipped),
+            'restored' => $plan->restored,
+        ]));
+        $this->showKeptPages($plan);
+        $this->showStaying($plan);
+    }
+
+    /** What has no bin, by number and kind, with where a person can remove it. */
+    private function showStaying(RollbackExecutionResultData $result): void
+    {
+        if ($result->stays === []) {
+            return;
+        }
+
+        $kinds = [];
+        foreach ($result->stays as $type => $count) {
+            $kind = match ($type) {
+                'user', 'role', 'permission', 'setting', 'translation' => $type,
+                'wordpress_term' => 'category',
+                'wordpress_taxonomy' => 'category_group',
+                'wordpress_redirect' => 'redirect',
+                default => 'other',
+            };
+            $kinds[$kind] = ($kinds[$kind] ?? 0) + $count;
+        }
+
+        $this->components->warn((string) __('migration-assistant::commands.rollback_execute.stays', [
+            'records' => implode(', ', array_map(static fn (string $kind, int $count): string => trans_choice('migration-assistant::commands.rollback_execute.stays_kind.' . $kind, $count), array_keys($kinds), $kinds)),
+        ]));
+        foreach (array_keys($kinds) as $kind) {
+            $this->line('  ' . __('migration-assistant::commands.rollback_execute.stays_where.' . $kind));
+        }
+    }
+
+    private function showKeptPages(RollbackExecutionResultData $result): void
+    {
+        $kept = array_filter($result->skipped, static fn (array $entry): bool => $entry['type'] === 'page' && $entry['reason'] !== 'missing');
+        foreach ($kept as ['id' => $id, 'reason' => $reason]) {
+            [$key, $table] = [...explode(':', $reason, 2), ''];
+            $known = in_array($key, ['cannot_tell', 'edited_after_import', 'has_references', 'in_use', 'owner_kept', 'page_beneath_kept', 'part_added', 'part_kept', 'picture_in_use'], true);
+            $this->line('  ' . __('migration-assistant::commands.rollback_execute.kept_page', [
+                'id' => $id,
+                'reason' => __('migration-assistant::commands.rollback_execute.kept_because.' . ($known ? $key : 'other'), ['table' => $table]),
+            ]));
+        }
+    }
+
+    private function isConfirmed(): bool
+    {
+        if ($this->confirm((string) __('migration-assistant::commands.rollback_execute.confirm'))) {
+            return true;
+        }
+
+        $this->components->info((string) __('migration-assistant::commands.rollback_execute.cancelled'));
+
+        return false;
+    }
+
+    /** A refusal comes before the first change, or undoes the changes it interrupts. */
+    private function refused(ImportRefusedException|PageTreeBusyException $exception): int
+    {
+        if ((bool) $this->option('json')) {
+            $this->line(json_encode(['refused' => true, 'reason' => InPlaceDatabaseRefusalReason::tryFrom($exception->getCode())?->key() ?? 'refused', 'cause' => $exception instanceof ImportRefusedException ? SafeFailureCause::describe($exception) : $exception->getMessage()], JSON_THROW_ON_ERROR));
+        } else {
+            // Both exceptions carry fixed text for people, so it is shown without the name of the class.
+            $this->components->error((string) __('migration-assistant::commands.rollback_execute.refused', ['cause' => $exception->getMessage()]));
+        }
+
+        return self::FAILURE;
+    }
+
     private function exitCode(RollbackExecutionResultData $result): int
     {
         if ($result->rejected || $result->hasFailures()) {
@@ -114,7 +242,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         }
 
         // A dry run changes nothing, so it succeeds; the count still tells the operator what the real run would leave.
-        return ! $result->dryRun && $result->manualInstructions > 0 ? self::MANUAL_STEPS_REMAIN : self::SUCCESS;
+        return ! $result->dryRun && ($result->manualInstructions > 0 || $result->stays !== []) ? self::MANUAL_STEPS_REMAIN : self::SUCCESS;
     }
 
     /** The child re-authorises the actor and re-checks the report; this process only chooses its recorded profiles. */
@@ -142,17 +270,28 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             $arguments[] = '--actor=' . $actor;
         }
 
-        foreach (['dry-run', 'json'] as $flag) {
+        foreach (['dry-run', 'force', 'json'] as $flag) {
             if ((bool) $this->option($flag)) {
                 $arguments[] = '--' . $flag;
             }
         }
 
         [$inspector, $reader, $writer] = $names;
+        $run = fn (string ...$more): int => resolve(RunDedicatedImportProcessAction::class)->handle($inspector, $reader, $writer, [...$arguments, ...array_values($more)], function (string $type, string $buffer): void {
+            $type === Process::ERR ? $this->getOutput()->getErrorStyle()->write($buffer) : $this->getOutput()->write($buffer);
+        });
         try {
-            return resolve(RunDedicatedImportProcessAction::class)->handle($inspector, $reader, $writer, $arguments, function (string $type, string $buffer): void {
-                $type === Process::ERR ? $this->getOutput()->getErrorStyle()->write($buffer) : $this->getOutput()->write($buffer);
-            });
+            if (! $this->mustAsk()) {
+                return $run();
+            }
+
+            // The child cannot ask, so it shows what it would do and this process asks.
+            $exit = $run('--dry-run');
+            if ($exit !== self::SUCCESS) {
+                return $exit;
+            }
+
+            return $this->isConfirmed() ? $run('--force') : self::FAILURE;
         } catch (ImportRefusedException $importRefusedException) {
             $this->components->error((string) __('migration-assistant::commands.rollback_execute.dedicated_refused', ['cause' => SafeFailureCause::describe($importRefusedException)]));
 

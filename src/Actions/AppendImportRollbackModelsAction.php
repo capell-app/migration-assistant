@@ -31,7 +31,8 @@ final class AppendImportRollbackModelsAction
             $appended = false;
             foreach ($models as $model) {
                 $entry = RollbackProvenance::entryFor($model);
-                $entry['attributes_hash'] = RollbackProvenance::attributesHash($model);
+                $entry['columns'] = RollbackProvenance::comparedColumns($model);
+                $entry['attributes_hash'] = RollbackProvenance::attributesHash($model, $entry['columns']);
                 if (array_any($entries, static fn (mixed $existing): bool => is_array($existing) && $existing['type'] === $entry['type'] && $existing['id'] === $entry['id'])) {
                     // Never refresh a snapshot: an intervening editorial edit must still block deletion.
                     continue;

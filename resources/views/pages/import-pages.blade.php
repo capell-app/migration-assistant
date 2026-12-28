@@ -94,12 +94,23 @@
             class="mb-6 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200"
         >
             {{ __('migration-assistant::imports.journey.write_boundary') }}
+            <p class="mt-2 font-semibold">
+                {{ $this->goesApart() ? __('migration-assistant::imports.destination.before_apart') : __('migration-assistant::imports.destination.before_live') }}
+            </p>
             <p class="mt-2">{{ __('migration-assistant::imports.journey.warning_decisions') }}</p>
         </div>
     @endif
 
     {{-- The existing state-specific form remains the canonical interaction surface. --}}
-    @include('capell-admin::components.pages.import-pages')
+    @include('capell-admin::components.pages.import-pages', ['resultSummary' => \Capell\MigrationAssistant\Actions\Imports\DescribeImportResultAction::forScreen($resultSummary, $validationSummary)])
+
+    @if ($step === 'completed')
+        @include('migration-assistant::pages.import-destination', ['destination' => $this->importDestination()])
+    @endif
+
+    @if ($step === 'completed' || $step === 'failed')
+        @include('migration-assistant::pages.import-notes', ['notes' => \Capell\MigrationAssistant\Support\ImportNotes::from($resultSummary)])
+    @endif
 
     @if ($step === 'completed')
         <section

@@ -25,12 +25,15 @@ final readonly class KeyedMatchResolver implements MatchResolver
      * @param  bool  $scopeToSite  restrict matches to $siteId plus records with a null
      *                             site_id. Only enable for models with a nullable site_id
      *                             column (e.g. Layout) — never for models without one.
+     * @param  string|null  $type  only match records with this value in their `type` column, for
+     *                             models such as Blueprint whose keys are unique per type
      */
     public function __construct(
         private string $modelClass,
         private string $keyColumn = 'key',
         private ?string $nameColumn = 'name',
         private bool $scopeToSite = false,
+        private ?string $type = null,
     ) {}
 
     #[Override]
@@ -74,6 +77,10 @@ final readonly class KeyedMatchResolver implements MatchResolver
     private function scopedQuery(?int $siteId): Builder
     {
         $query = $this->modelClass::query();
+
+        if ($this->type !== null) {
+            $query->where('type', $this->type);
+        }
 
         if (! $this->scopeToSite) {
             return $query;

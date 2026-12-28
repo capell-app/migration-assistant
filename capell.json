@@ -112,7 +112,8 @@
                 "import-session.cancel",
                 "import-session.retry",
                 "import-session.rollback",
-                "import-session.legal-hold"
+                "import-session.legal-hold",
+                "View:ImportPagesPage"
             ]
         },
         {
@@ -161,7 +162,8 @@
         "import-session.cancel",
         "import-session.retry",
         "import-session.rollback",
-        "import-session.legal-hold"
+        "import-session.legal-hold",
+        "View:ImportPagesPage"
     ],
     "capabilities": [
         "migration-assistant",
@@ -223,7 +225,8 @@
                 "import-session.cancel",
                 "import-session.retry",
                 "import-session.rollback",
-                "import-session.legal-hold"
+                "import-session.legal-hold",
+                "View:ImportPagesPage"
             ]
         }
     },
@@ -280,7 +283,7 @@
             },
             {
                 "question": "Can I undo an import?",
-                "answer": "Partly. Two commands list the records the import created and remove those nobody has edited since, with a preview run first. They do not undo edits made to pages that already existed."
+                "answer": "Partly. Two commands list the records the import created and put the pages nobody has edited since in the bin, with a preview run first. They do not undo edits made to pages that already existed."
             },
             {
                 "question": "Does the import run as soon as I confirm?",

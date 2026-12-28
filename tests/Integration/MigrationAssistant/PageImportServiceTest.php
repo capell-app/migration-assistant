@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Actions\PageTree\CheckPageTreeAction;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Media;
@@ -13,7 +14,11 @@ use Capell\MigrationAssistant\Services\Import\PageImportService;
 use Capell\MigrationAssistant\Services\Import\ResolutionMap;
 use Capell\MigrationAssistant\Services\Import\Resolvers\MatchResolution;
 use Capell\Tests\Fixtures\Models\User;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Spatie\Permission\Models\Role;
 
 /**
  * @param  array<string, mixed>  $overrides
@@ -117,7 +122,10 @@ it('remaps parent_id to the local id when both parent and child are imported', f
 
     expect($child)->not->toBeNull()
         ->and($parent)->not->toBeNull()
-        ->and((int) $child->getAttribute('parent_id'))->toBe((int) $parent->getKey());
+        ->and((int) $child->getAttribute('parent_id'))->toBe((int) $parent->getKey())
+        ->and(CheckPageTreeAction::run()->isSound())->toBeTrue()
+        ->and($child->isDescendantOf($parent))->toBeTrue()
+        ->and(DB::table('pages')->where('id', $child->getKey())->value('depth'))->toBe(1);
 });
 
 it('skips pages whose shared relations are unresolved', function (): void {
@@ -169,29 +177,14 @@ it('reports partial import failures with structured error details', function ():
         ->and($report->toArray()['structured_errors'])->toBe($report->structuredErrors);
 });
 
-it('rebinds media owners to the newly imported page', function (): void {
+it('gives the imported page its own copy of a picture another page has', function (): void {
+    Storage::fake('public');
     $layout = Layout::factory()->create();
     $type = Blueprint::factory()->create();
     $site = Site::factory()->create();
 
     $holder = Page::factory()->create(['site_id' => $site->getKey()]);
-    $media = new Media;
-    $media->forceFill([
-        'model_type' => $holder->getMorphClass(),
-        'model_id' => $holder->getKey(),
-        'collection_name' => 'hero',
-        'name' => 'img',
-        'file_name' => 'img.png',
-        'mime_type' => 'image/png',
-        'disk' => 'public',
-        'conversions_disk' => 'public',
-        'size' => 10,
-        'manipulations' => [],
-        'custom_properties' => [],
-        'generated_conversions' => [],
-        'responsive_images' => [],
-        'order_column' => 1,
-    ])->save();
+    $media = $holder->addMedia(UploadedFile::fake()->image('img.png'))->toMediaCollection('hero');
 
     $descriptor = json_decode(makePageDescriptor($layout, $type, $site), true);
     $descriptor['media_bindings'] = [
@@ -219,9 +212,8 @@ it('rebinds media owners to the newly imported page', function (): void {
 
     expect($report->mediaReassigned)->toBe(1);
 
-    $media->refresh();
-    expect((int) $media->getAttribute('model_id'))->toBe((int) $report->createdPageIds[0])
-        ->and($media->getAttribute('collection_name'))->toBe('hero');
+    expect((int) $media->refresh()->getAttribute('model_id'))->toBe($holder->getKey())
+        ->and(Page::query()->findOrFail($report->createdPageIds[0])->getMedia('hero'))->toHaveCount(1);
 });
 
 it('restores imported page urls onto the newly imported page', function (): void {
@@ -286,7 +278,8 @@ it('restores imported page urls onto the newly imported page', function (): void
 });
 
 it('stamps imported pages and page urls with the authenticated importer', function (): void {
-    $user = User::factory()->create();
+    // The imported page is live at once, so the importer is somebody who may publish it.
+    $user = User::factory()->create()->assignRole(Role::findOrCreate('super_admin', 'web'));
     $this->actingAs($user);
 
     $layout = Layout::factory()->create();

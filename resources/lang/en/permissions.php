@@ -13,6 +13,7 @@ return [
         'import-session_retry' => 'Retry import session',
         'import-session_rollback' => 'Rollback import session',
         'import-session_legal-hold' => 'Legal hold import session',
+        'View_ImportPagesPage' => 'Open the Import pages screen',
     ],
     'groups' => [
         'page_export' => 'Page',
@@ -24,5 +25,6 @@ return [
         'import-session_retry' => 'Import session',
         'import-session_rollback' => 'Import session',
         'import-session_legal-hold' => 'Import session',
+        'View_ImportPagesPage' => 'Page',
     ],
 ];

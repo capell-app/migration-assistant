@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Actions;
 
 use Capell\Core\Models\Media;
+use Capell\MigrationAssistant\Exceptions\UnsupportedImportedMediaException;
 use Capell\MigrationAssistant\Services\Import\MediaContainerValidator;
+use Capell\MigrationAssistant\Support\UploadedPicture;
 use Closure;
 use finfo;
 use Illuminate\Database\Eloquent\Model;
@@ -26,8 +28,24 @@ final class StoreImportedMediaAction
     use AsFake;
     use AsObject;
 
+    /** The kinds of file an import stores, each with the extension it gets. */
+    public const array EXTENSIONS = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+        'image/avif' => 'avif',
+        'audio/mpeg' => 'mp3',
+        'audio/ogg' => 'ogg',
+        'audio/x-wav' => 'wav',
+        'audio/wav' => 'wav',
+        'video/mp4' => 'mp4',
+        'video/webm' => 'webm',
+    ];
+
     /** @param resource $stream
      * @param  (Closure(string, string, resource): void)|null  $onCreated
+     * @param  list<int|string>  $taken  Stored media that must not be used again for this one.
      */
     public function handle(
         mixed $stream,
@@ -38,15 +56,17 @@ final class StoreImportedMediaAction
         string $collectionName = 'default',
         ?Media $candidate = null,
         ?Closure $onCreated = null,
+        array $taken = [],
     ): Media {
         [$mimeType, $extension] = $this->mediaType($stream);
         $existing = Media::query()
             ->where('model_type', $owner->getMorphClass())
             ->where('model_id', $owner->getKey())
             ->where('custom_properties->checksum', $checksum)
+            ->whereKeyNot($taken)
             ->first();
 
-        if ($candidate === null && $existing instanceof Media && $existing->mime_type === $mimeType
+        if (! $candidate instanceof Media && $existing instanceof Media && $existing->mime_type === $mimeType
             && pathinfo($existing->file_name, PATHINFO_EXTENSION) === $extension
             && $this->mediaFileExists($existing)) {
             return $existing;
@@ -78,7 +98,7 @@ final class StoreImportedMediaAction
         try {
             $path = $this->safeStoragePath($media);
             rewind($stream);
-            if ($candidate !== null) {
+            if ($candidate instanceof Media) {
                 $filesystem = Storage::disk($disk);
                 throw_unless($filesystem instanceof FilesystemAdapter && $filesystem->getAdapter() instanceof LocalFilesystemAdapter, RuntimeException::class, 'Imported media requires a local destination disk.');
                 throw_if($filesystem->exists($path), RuntimeException::class, 'Media destination already exists.');
@@ -90,9 +110,10 @@ final class StoreImportedMediaAction
                 try {
                     $created = fstat($output);
                     throw_unless($created !== false, RuntimeException::class, 'Failed to identify media destination.');
-                    if ($onCreated !== null) {
+                    if ($onCreated instanceof Closure) {
                         $onCreated($disk, $path, $output);
                     }
+
                     $written = stream_copy_to_stream($stream, $output);
                     throw_unless($written === $size, RuntimeException::class, 'Failed to store media binary.');
                 } catch (Throwable $exception) {
@@ -106,6 +127,7 @@ final class StoreImportedMediaAction
                             logger()->error('Imported media cleanup failed.');
                         }
                     }
+
                     throw $exception;
                 } finally {
                     fclose($output);
@@ -115,7 +137,7 @@ final class StoreImportedMediaAction
                 throw_unless($stored === true, RuntimeException::class, sprintf('Failed to store media binary [%s].', $fileName));
             }
         } catch (Throwable $throwable) {
-            if ($candidate === null) {
+            if (! $candidate instanceof Media) {
                 $media->deleteQuietly();
             }
 
@@ -123,6 +145,28 @@ final class StoreImportedMediaAction
         }
 
         return $media;
+    }
+
+    /**
+     * Stores a picture that has no media record, after the same checks of its bytes and its destination.
+     *
+     * @param  resource  $stream
+     */
+    public function storeUpload(mixed $stream, string $path): void
+    {
+        [$mimeType, $extension] = $this->mediaType($stream);
+        throw_unless(str_starts_with($mimeType, 'image/') && pathinfo($path, PATHINFO_EXTENSION) === $extension, UnsupportedImportedMediaException::class, 'Unsupported media content.');
+
+        $path = $this->safePath(UploadedPicture::DISK, $path, basename($path));
+        $disk = Storage::disk(UploadedPicture::DISK);
+
+        // The name is the checksum of the bytes, so a file that is here already is this picture.
+        if ($disk->exists($path)) {
+            return;
+        }
+
+        rewind($stream);
+        throw_unless($disk->put($path, $stream, 'public') === true, RuntimeException::class, 'Failed to store media binary.');
     }
 
     private function mediaFileExists(Media $media): bool
@@ -136,20 +180,24 @@ final class StoreImportedMediaAction
 
     private function safeStoragePath(Media $media): string
     {
-        $path = $media->getPathRelativeToRoot();
+        return $this->safePath($media->disk, $media->getPathRelativeToRoot(), $media->file_name);
+    }
+
+    private function safePath(?string $disk, string $path, string $fileName): string
+    {
         $segments = explode('/', $path);
         throw_if(
             $path === '' || str_contains($path, '\\') || str_contains($path, "\0")
             || array_intersect($segments, ['', '.', '..']) !== []
-            || basename($path) !== $media->file_name
-            || preg_match('/\A[a-zA-Z0-9_-]+\.[a-z0-9]+\z/D', $media->file_name) !== 1,
+            || basename($path) !== $fileName
+            || preg_match('/\A[a-zA-Z0-9_-]+\.[a-z0-9]+\z/D', $fileName) !== 1,
             RuntimeException::class,
             'Unsafe media storage path.',
         );
 
-        $filesystem = Storage::disk($media->disk);
+        $filesystem = Storage::disk($disk);
         throw_unless($filesystem instanceof FilesystemAdapter, RuntimeException::class, 'Unsafe media storage path.');
-        $location = $this->backingStorageLocation($filesystem, $path, $media->disk);
+        $location = $this->backingStorageLocation($filesystem, $path, $disk);
         if ($location === null) {
             return $path;
         }
@@ -216,6 +264,7 @@ final class StoreImportedMediaAction
                     throw_unless(is_string($key), RuntimeException::class, 'Unsafe media storage path.');
                     $inlineConfig[$key] = $value;
                 }
+
                 $next = Storage::build($inlineConfig);
             }
 
@@ -266,20 +315,8 @@ final class StoreImportedMediaAction
         rewind($stream);
         $sample = fread($stream, 1024 * 1024);
         $mime = is_string($sample) ? new finfo(FILEINFO_MIME_TYPE)->buffer($sample) : false;
-        $extension = match ($mime) {
-            'image/jpeg' => 'jpg',
-            'image/png' => 'png',
-            'image/gif' => 'gif',
-            'image/webp' => 'webp',
-            'image/avif' => 'avif',
-            'audio/mpeg' => 'mp3',
-            'audio/ogg' => 'ogg',
-            'audio/x-wav', 'audio/wav' => 'wav',
-            'video/mp4' => 'mp4',
-            'video/webm' => 'webm',
-            default => null,
-        };
-        throw_unless(is_string($mime) && $extension !== null, RuntimeException::class, 'Unsupported media content.');
+        $extension = self::EXTENSIONS[$mime] ?? null;
+        throw_unless(is_string($mime) && $extension !== null, UnsupportedImportedMediaException::class, 'Unsupported media content.');
 
         (new MediaContainerValidator)->validate($stream, $mime);
 

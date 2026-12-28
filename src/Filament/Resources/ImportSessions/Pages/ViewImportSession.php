@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Filament\Resources\ImportSessions\Pages;
 
+use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\MigrationAssistant\Actions\CancelImportSessionAction;
 use Capell\MigrationAssistant\Actions\RetryImportSessionAction;
 use Capell\MigrationAssistant\Actions\SetImportLegalHoldAction;
@@ -66,7 +67,7 @@ class ViewImportSession extends ViewRecord
                 ? (string) __('migration-assistant::retention.release')
                 : (string) __('migration-assistant::retention.hold'))
             ->requiresConfirmation()
-            ->visible(fn (): bool => auth()->user()?->can(MigrationAssistantPermission::ImportSessionLegalHold->value) ?? false)
+            ->visible(fn (): bool => CapellAbility::allows(MigrationAssistantPermission::ImportSessionLegalHold->value))
             ->action(function (): void {
                 SetImportLegalHoldAction::run($this->record, ! $this->record->legal_hold);
                 $this->record->refresh();
@@ -101,7 +102,7 @@ class ViewImportSession extends ViewRecord
             ->requiresConfirmation()
             ->modalHeading(__('capell-admin::exchanger.cancel_session_confirm_title'))
             ->modalDescription(__('capell-admin::exchanger.cancel_session_confirm_body'))
-            ->visible(fn (): bool => (auth()->user()?->can(MigrationAssistantPermission::ImportSessionCancel->value) ?? false)
+            ->visible(fn (): bool => (CapellAbility::allows(MigrationAssistantPermission::ImportSessionCancel->value))
                 && CancelImportSessionAction::isCancellable($this->record))
             ->action(function (): void {
                 try {
@@ -135,7 +136,7 @@ class ViewImportSession extends ViewRecord
             ->requiresConfirmation()
             ->modalHeading(__('capell-admin::exchanger.retry_session_confirm_title'))
             ->modalDescription(__('capell-admin::exchanger.retry_session_confirm_body'))
-            ->visible(fn (): bool => (auth()->user()?->can(MigrationAssistantPermission::ImportSessionRetry->value) ?? false)
+            ->visible(fn (): bool => (CapellAbility::allows(MigrationAssistantPermission::ImportSessionRetry->value))
                 && RetryImportSessionAction::canRetry($this->record))
             ->action(function (): void {
                 try {

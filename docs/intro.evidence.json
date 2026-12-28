@@ -75,7 +75,7 @@
         ]
     },
     {
-        "claim": "Two commands undo an import. One lists the records it created, the other removes those nobody has edited since, and a preview run shows the result first.",
+        "claim": "Two commands undo an import. One lists the records it created, the other bins the pages nobody has edited since, and a preview run shows the result first.",
         "evidence": [
             "src/Console/Commands/ShowMigrationAssistantRollbackReportCommand.php",
             "src/Console/Commands/ExecuteMigrationAssistantRollbackCommand.php",

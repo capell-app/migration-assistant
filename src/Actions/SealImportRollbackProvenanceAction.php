@@ -73,7 +73,7 @@ final class SealImportRollbackProvenanceAction
                 $sealed = [...$entry, 'updated_at' => $current['updated_at']];
 
                 if (array_key_exists('attributes_hash', $entry)) {
-                    $sealed['attributes_hash'] = RollbackProvenance::attributesHash($model);
+                    $sealed['attributes_hash'] = RollbackProvenance::attributesHash($model, $entry['columns'] ?? null);
                 }
 
                 if ($sealed !== $entry) {

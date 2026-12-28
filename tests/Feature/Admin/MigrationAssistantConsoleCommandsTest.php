@@ -6,8 +6,11 @@ use Capell\Core\Models\Language;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
+use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\CreateImportRollbackReportAction;
+use Capell\MigrationAssistant\Contracts\PageCollisionDetector;
 use Capell\MigrationAssistant\Data\ExportOptions;
+use Capell\MigrationAssistant\Data\PageReviewRow;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
@@ -19,6 +22,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
+use Illuminate\Testing\PendingCommand;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
@@ -127,6 +131,7 @@ it('executes rollback reports from the console', function (): void {
         'session' => $session->uuid,
         '--actor' => $actor->getKey(),
         '--json' => true,
+        '--force' => true,
     ]);
 
     $result = migrationAssistantConsoleJsonObject();
@@ -160,6 +165,7 @@ it('returns a failure code when a rollback report has been tampered with', funct
         'session' => $session->uuid,
         '--actor' => $actor->getKey(),
         '--json' => true,
+        '--force' => true,
     ]);
 
     expect($exitCode)->toBe(1)
@@ -325,6 +331,45 @@ it('requires a report and actor for console rollback and supports a dry run', fu
     expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
 });
 
+it('says how many pages go to the bin and stay, names those, and asks before a real rollback', function (bool $yes): void {
+    $actor = migrationAssistantConsoleRollbackActor();
+    $page = Page::factory()->create();
+    $edited = Page::factory()->create();
+    $session = ImportSession::query()->create(['user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport, 'status' => ImportSessionStatus::Completed, 'executed_at' => now()]);
+    CreateImportRollbackReportAction::run($session, new ImportExecutionReport(2, 0, [migrationAssistantConsoleModelIntKey($page), migrationAssistantConsoleModelIntKey($edited)], []));
+    $this->travel(1)->hours();
+    $edited->forceFill(['name' => 'By an editor'])->save();
+
+    $command = $this->artisan('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]);
+    throw_unless($command instanceof PendingCommand, LogicException::class);
+    $command->expectsOutputToContain('Pages of this import that go to the bin: 1. Pages that stay: 1.')
+        ->expectsOutputToContain('Page ' . migrationAssistantConsoleModelIntKey($edited) . ' stays: somebody changed it.')
+        ->expectsConfirmation((string) __('migration-assistant::commands.rollback_execute.confirm'), $yes ? 'yes' : 'no')
+        ->assertExitCode($yes ? 0 : 1)
+        ->run();
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBe(! $yes)
+        ->and(Page::query()->whereKey($edited->getKey())->exists())->toBeTrue();
+})->with([true, false]);
+
+it('changes nothing when nobody can be asked and --force is missing', function (array $options): void {
+    $actor = migrationAssistantConsoleRollbackActor();
+    $page = Page::factory()->create();
+    $session = ImportSession::query()->create(['user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport, 'status' => ImportSessionStatus::Completed]);
+    CreateImportRollbackReportAction::run($session, new ImportExecutionReport(1, 0, [migrationAssistantConsoleModelIntKey($page)], []));
+
+    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), ...$options]))->toBe(1)
+        ->and(Artisan::output())->toContain('--force')
+        ->and(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
+
+    // The person has read it already, or the script takes it on itself.
+    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), '--force' => true, ...$options]))->toBe(0)
+        ->and(Page::query()->whereKey($page->getKey())->exists())->toBeFalse();
+})->with([
+    'a script that reads data' => [['--json' => true]],
+    'no terminal' => [['--no-interaction' => true]],
+]);
+
 it('runs stale session recovery with explicit limits', function (): void {
     expect(Artisan::call('migration-assistant:reclaim-stale', ['--minutes' => '30', '--limit' => '2']))->toBe(0);
     expect(Artisan::output())->toContain('0');
@@ -443,7 +488,7 @@ it('explains a rejected rollback without changing its target', function (): void
     $session = ImportSession::query()->create(['user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport, 'status' => ImportSessionStatus::Completed]);
     $report = CreateImportRollbackReportAction::run($session, new ImportExecutionReport(1, 0, [migrationAssistantConsoleModelIntKey($page)], []));
     $report->forceFill(['provenance_signature' => str_repeat('0', 64)])->saveQuietly();
-    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey()]))->toBe(1);
+    expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), '--force' => true]))->toBe(1);
     expect(Artisan::output())->toContain((string) __('migration-assistant::commands.rollback_execute.rejected'))
         ->and(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
 });
@@ -483,3 +528,79 @@ it('overwrites an existing page from the console only with --update-existing', f
     File::deleteDirectory(storage_path('app/' . $relativeExportDirectory));
     File::deleteDirectory(storage_path('app/' . $relativeImportDirectory));
 });
+
+it('imports the same archive again after an undo, and brings the undone page back whole', function (): void {
+    $relativeExportDirectory = 'framework/testing/console-import-undo-export-' . Str::random(8);
+    $relativeImportDirectory = 'framework/testing/console-import-undo-' . Str::random(8);
+    config()->set('migration-assistant.paths.exports', $relativeExportDirectory);
+    config()->set('migration-assistant.paths.imports', $relativeImportDirectory);
+
+    $site = Site::factory()->hasSiteDomains()->create();
+    $exported = Page::factory()->recycle($site)->create(['name' => 'Undone and imported again']);
+    Translation::factory()->translatable($exported)->create(['language_id' => $site->language_id, 'title' => 'Words that come back']);
+    $exported->pageUrls()->withTrashed()->forceDelete();
+    PageUrl::factory()->create([
+        'site_id' => $site->getKey(),
+        'language_id' => $site->language_id,
+        'pageable_type' => $exported->getMorphClass(),
+        'pageable_id' => $exported->getKey(),
+        'url' => '/undone-and-imported-again',
+        'type' => null,
+    ]);
+    $archivePath = resolve(PageExportService::class)->exportPages([migrationAssistantConsoleModelIntKey($exported)], new ExportOptions(includeMedia: false));
+    $exported->pageUrls()->withTrashed()->forceDelete();
+    $exported->translations()->withTrashed()->forceDelete();
+    $exported->forceDelete();
+    $actor = migrationAssistantConsoleRollbackActor();
+    Permission::findOrCreate(MigrationAssistantPermission::PageImport->value);
+    $actor->givePermissionTo(MigrationAssistantPermission::PageImport->value);
+    $import = ['archive' => $archivePath, '--sync' => true, '--actor' => migrationAssistantConsoleModelStringKey($actor)];
+    $words = static fn (Page $page): array => [$page->pageUrls()->pluck('url')->sort()->values()->all(), $page->translations()->pluck('title')->sort()->values()->all()];
+    $undo = static function () use ($actor): void {
+        $session = ImportSession::query()->latest('id')->firstOrFail();
+        expect(Artisan::call('migration-assistant:rollback-execute', ['session' => $session->uuid, '--actor' => $actor->getKey(), '--force' => true]))->toBe(0, Artisan::output());
+    };
+
+    expect(Artisan::call('migration-assistant:import', $import))->toBe(0, Artisan::output());
+    $first = Page::query()->where('name', 'Undone and imported again')->sole();
+    $before = $words($first);
+    expect($before[0])->toContain('/undone-and-imported-again')->and($before[1])->toContain('Words that come back');
+
+    $undo();
+    expect(Page::query()->where('name', 'Undone and imported again')->exists())->toBeFalse()
+        ->and(Page::query()->onlyTrashed()->whereKey($first->getKey())->exists())->toBeTrue();
+
+    expect(Artisan::call('migration-assistant:import', $import))->toBe(0, Artisan::output());
+    $second = Page::query()->where('name', 'Undone and imported again')->sole();
+    expect($second->getKey())->not->toBe($first->getKey())->and($words($second))->toBe($before);
+
+    $undo();
+    expect(Page::query()->onlyTrashed()->whereKey($first->getKey())->sole()->restore())->toBeTrue()
+        ->and($words($first->refresh()))->toBe($before);
+
+    File::deleteDirectory(storage_path('app/' . $relativeExportDirectory));
+    File::deleteDirectory(storage_path('app/' . $relativeImportDirectory));
+});
+
+it('names the pages it skips because an open draft has their address', function (bool $update): void {
+    // Bug caught: the import said it was completed and never mentioned the page.
+    app()->instance(PageCollisionDetector::class, new class implements PageCollisionDetector
+    {
+        public function detect(array $urls, ?int $resolvedSiteId): array
+        {
+            return [PageReviewRow::COLLISION_URL_WORKSPACE, ['Claimed by a draft.'], PageReviewRow::ACTION_SKIP];
+        }
+    });
+    config()->set('migration-assistant.paths.exports', 'framework/testing/console-draft-export-' . Str::random(8));
+    config()->set('migration-assistant.paths.imports', 'framework/testing/console-draft-import-' . Str::random(8));
+    $page = Page::factory()->recycle(Site::factory()->hasSiteDomains()->create())->create(['name' => 'In a draft']);
+    $archivePath = resolve(PageExportService::class)->exportPages([$page->id], new ExportOptions(includeMedia: false));
+    $actor = migrationAssistantConsoleRollbackActor();
+    Permission::findOrCreate(MigrationAssistantPermission::PageImport->value);
+    $actor->givePermissionTo(MigrationAssistantPermission::PageImport->value);
+
+    expect(Artisan::call('migration-assistant:import', ['archive' => $archivePath, '--sync' => true, '--actor' => migrationAssistantConsoleModelStringKey($actor), '--update-existing' => $update]))->toBe(0)
+        ->and(Artisan::output())->toContain(__('migration-assistant::commands.import.draft_skipped', ['pages' => 'In a draft']));
+
+    File::deleteDirectory(dirname($archivePath));
+})->with(['without updating' => false, 'when updating' => true]);

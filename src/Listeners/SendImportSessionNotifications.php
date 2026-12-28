@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Listeners;
 
+use Capell\Admin\Support\Embedded\CapellPeople;
 use Capell\Core\Actions\Extensions\RunUnderPackageAdmissionAction;
+use Capell\Core\Enums\Install\InstallMode;
+use Capell\Core\Support\Permissions\PermissionTeamContext;
 use Capell\MigrationAssistant\Events\ImportCompleted;
 use Capell\MigrationAssistant\Events\ImportFailed;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Notifications\ImportCompletedNotification;
 use Capell\MigrationAssistant\Notifications\ImportFailedNotification;
+use Capell\MigrationAssistant\Policies\ImportSessionPolicy;
 use Capell\MigrationAssistant\Providers\MigrationAssistantServiceProvider;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Notifications\Notification as NotificationBase;
 use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
@@ -72,18 +77,23 @@ class SendImportSessionNotifications
             $users[(string) $initiator->getAuthIdentifier()] = $initiator;
         }
 
-        foreach ($this->rolesFor($outcome) as $roleName) {
-            $role = Role::query()->where('name', $roleName)->first();
+        if (InstallMode::isEmbedded()) {
+            // An import can reach any site, so only somebody who may open the list of imports is told about one.
+            $holders = CapellPeople::holding(array_values($this->rolesFor($outcome)))
+                ->filter(static fn (Model $person): bool => $person instanceof Authenticatable && PermissionTeamContext::run(
+                    null,
+                    static fn (): bool => resolve(ImportSessionPolicy::class)->view($person, $session),
+                    $person,
+                ));
+        } else {
+            $holders = collect($this->rolesFor($outcome))
+                ->map(static fn (string $name): ?Role => Role::query()->where('name', $name)->first())
+                ->filter()
+                ->flatMap(static fn (Role $role): mixed => $role->users);
+        }
 
-            if (! $role instanceof Role) {
-                continue;
-            }
-
-            foreach ($role->users as $user) {
-                if (! $user instanceof Authenticatable) {
-                    continue;
-                }
-
+        foreach ($holders as $user) {
+            if ($user instanceof Authenticatable) {
                 $users[(string) $user->getAuthIdentifier()] = $user;
             }
         }

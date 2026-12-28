@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Models\Language;
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
@@ -129,6 +130,7 @@ function stageActionSiteImportPackage(string $relativePath, string $pageUuid, in
         'id' => $sourceSiteId,
         'attributes' => [
             'name' => 'Action Imported Site',
+            'language_id' => Language::factory()->create()->getKey(),
             'status' => true,
             'default' => false,
         ],

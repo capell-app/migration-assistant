@@ -7,6 +7,7 @@ namespace Capell\MigrationAssistant\Services\Import;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\MigrationAssistant\Services\Import\Resolvers\MatchResolution;
+use Capell\MigrationAssistant\Support\ImportNotes;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -34,7 +35,15 @@ final readonly class SiteImportService
         return DB::transaction(function () use ($package, $resolutionMap, $targetContextId, $mediaImportSessionId, $pageDecisions): ImportExecutionReport {
             $createdSiteIds = $this->emptyCreatedIds();
             $createdSiteDomainIds = $this->emptyCreatedIds();
-            $map = $this->materialiseSiteRelations($package, $resolutionMap, $createdSiteIds, $createdSiteDomainIds);
+            $notes = new ImportNotes;
+            // Asked before a site is written, and once more by the page importer.
+            $refusal = ImportedPageReader::for($package, $resolutionMap, $notes)->repeatedPageNumber();
+
+            if ($refusal !== null) {
+                return ImportExecutionReport::refused($refusal);
+            }
+
+            $map = $this->materialiseSiteRelations($package, $resolutionMap, $createdSiteIds, $createdSiteDomainIds, $notes);
             $report = $this->pageImporter->import($package, $map, $targetContextId, mediaImportSessionId: $mediaImportSessionId, pageDecisions: $pageDecisions);
 
             return new ImportExecutionReport(
@@ -48,6 +57,7 @@ final readonly class SiteImportService
                 createdSiteDomainIds: $createdSiteDomainIds,
                 structuredErrors: $report->structuredErrors,
                 updatedPageIds: $report->updatedPageIds,
+                notes: [...$notes->messages(), ...$report->notes],
             );
         });
     }
@@ -61,7 +71,11 @@ final readonly class SiteImportService
         ResolutionMap $resolutionMap,
         array &$createdSiteIds,
         array &$createdSiteDomainIds,
+        ImportNotes $notes,
     ): ResolutionMap {
+        $sites = new ImportedSiteReader($notes);
+        $reader = ImportedPageReader::for($package, $resolutionMap, $notes);
+        $created = [];
         $resolved = $resolutionMap->resolved;
         $importedSiteIdsBySourceId = [];
         $resolvedSiteIdsByRef = $this->resolvedSiteIdsByRef($resolved);
@@ -84,9 +98,11 @@ final readonly class SiteImportService
                 continue;
             }
 
+            $sites->mustBeAllowed($descriptor);
             $site = new Site;
-            $site->forceFill($this->siteAttributes($descriptor));
+            $site->forceFill([...$sites->attributes($descriptor, $reader), ...$sites->references($descriptor)]);
             $site->save();
+            $created[] = [$site, $descriptor];
 
             $createdSiteIds[] = (int) $site->getKey();
             $resolved[$ref] = new MatchResolution(localId: (int) $site->getKey(), strategy: 'imported');
@@ -104,12 +120,31 @@ final readonly class SiteImportService
             }
 
             $descriptor = $this->decode($contents);
+
+            // A web address this install already has for the site stays as it is.
+            if (is_string($descriptor['ref'] ?? null) && isset($resolved[$descriptor['ref']])) {
+                continue;
+            }
+
             $attributes = $this->siteDomainAttributes($descriptor, $importedSiteIdsBySourceId, $resolvedSiteIdsByRef);
 
             if (! isset($attributes['site_id'])) {
                 continue;
             }
 
+            $isNewSite = in_array($attributes['site_id'], $createdSiteIds, true);
+
+            if (! $isNewSite && ! $sites->mayAddDomain($descriptor, Site::query()->whereKey($attributes['site_id'])->firstOrFail())) {
+                continue;
+            }
+
+            $languageId = $sites->domainLanguage($descriptor);
+
+            if ($languageId === null) {
+                continue;
+            }
+
+            $attributes['language_id'] = $languageId;
             $this->assertNoSiteDomainConflict($attributes);
 
             $siteDomain = new SiteDomain;
@@ -123,29 +158,16 @@ final readonly class SiteImportService
             static fn (string $ref): bool => ! isset($resolved[$ref]),
         ));
 
-        return new ResolutionMap(resolved: $resolved, unresolved: $unresolved);
-    }
+        $map = new ResolutionMap(resolved: $resolved, unresolved: $unresolved);
+        $reader = ImportedPageReader::for($package, $map, $notes);
 
-    /**
-     * @param  array<string, mixed>  $descriptor
-     * @return array<string, mixed>
-     */
-    private function siteAttributes(array $descriptor): array
-    {
-        $attributes = is_array($descriptor['attributes'] ?? null) ? $descriptor['attributes'] : [];
-        $allowed = [
-            'admin',
-            'default',
-            'language_id',
-            'meta',
-            'name',
-            'order',
-            'status',
-            'theme_id',
-            'blueprint_id',
-        ];
+        // A new site's own title and texts, in the languages its web addresses give it.
+        foreach ($created as [$site, $descriptor]) {
+            $words = $reader->plainWords($descriptor, ImportLanguages::ofSite($site->refresh()), $sites->name($descriptor));
+            resolve(ImportedPageWriter::class)->translations($site, $words);
+        }
 
-        return array_intersect_key($attributes, array_flip($allowed));
+        return $map;
     }
 
     /**
@@ -162,12 +184,18 @@ final readonly class SiteImportService
             'domain',
             'language_id',
             'path',
+            'port',
             'scheme',
             'site_id',
             'status',
         ];
 
         $attributes = array_intersect_key($attributes, array_flip($allowed));
+
+        if (! is_int($attributes['port'] ?? null) || $attributes['port'] < 1 || $attributes['port'] > 65535) {
+            unset($attributes['port']);
+        }
+
         $sourceSiteId = $attributes['site_id'] ?? null;
         $siteRef = is_string($descriptor['site_ref'] ?? null) ? $descriptor['site_ref'] : null;
 

@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions;
 
+use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Contracts\PageCollisionDetector;
 use Capell\MigrationAssistant\Data\PageReviewRow;
+use Capell\MigrationAssistant\Enums\PackageType;
+use Capell\MigrationAssistant\Services\Import\ImportedPageReader;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
 use Capell\MigrationAssistant\Services\Import\PageUrlCollisionDetector;
 use Capell\MigrationAssistant\Services\Import\ResolutionMap;
+use Capell\MigrationAssistant\Support\ImportNotes;
+use Illuminate\Support\Str;
 use JsonException;
 
 /**
@@ -37,6 +42,10 @@ final readonly class BuildPageReviewRowsAction
     public function run(PackageReadResult $package, ResolutionMap $map): array
     {
         $rows = [];
+        $siteNames = [];
+        $createsSites = ($package->manifest['package_type'] ?? null) === PackageType::SiteExport->value;
+        // What cannot arrive is said once, in the validation step, so the notes made here are dropped.
+        $reader = ImportedPageReader::for($package, $map, new ImportNotes);
 
         foreach ($package->payload as $entryPath => $contents) {
             if (! str_starts_with($entryPath, 'pages/')) {
@@ -64,7 +73,10 @@ final readonly class BuildPageReviewRowsAction
             }
 
             $attributes = is_array($envelope['attributes'] ?? null) ? $envelope['attributes'] : [];
-            $title = is_string($attributes['title'] ?? null) ? $attributes['title'] : null;
+            $title = array_find(
+                [$attributes['title'] ?? null, data_get($envelope, 'owned_relations.translations.0.title'), $attributes['name'] ?? null],
+                static fn (mixed $value): bool => is_string($value) && trim($value) !== '',
+            );
 
             $siteRef = null;
             $sharedRelations = $envelope['shared_relations'] ?? null;
@@ -83,13 +95,18 @@ final readonly class BuildPageReviewRowsAction
                 }
             }
 
-            $urls = $this->extractUrls($envelope);
+            if ($siteRef !== null) {
+                $siteNames[$siteRef] ??= $this->siteName($siteRef, $resolvedSiteId, $reader);
+            }
+
+            $urls = $this->extractUrls($reader->addressesToFind($envelope));
             $primaryUrl = $urls === [] ? null : $urls[0]['url'];
 
-            [$collisionState, $conflictMessages, $suggestedAction] = $this->detector->detect(
-                $urls,
-                $resolvedSiteId,
-            );
+            // The import creates this site, so nothing here can have its addresses yet. The site number
+            // in the file belongs to the other install, and may be a different site on this one.
+            [$collisionState, $conflictMessages, $suggestedAction] = $createsSites && $resolvedSiteId === null
+                ? [PageReviewRow::COLLISION_NONE, [], PageReviewRow::ACTION_CREATE]
+                : $this->detector->detect($urls, $resolvedSiteId);
 
             $rows[] = new PageReviewRow(
                 uuid: $uuid,
@@ -101,34 +118,29 @@ final readonly class BuildPageReviewRowsAction
                 collisionState: $collisionState,
                 conflictMessages: $conflictMessages,
                 suggestedAction: $suggestedAction,
+                siteName: $siteRef === null ? null : $siteNames[$siteRef],
             );
         }
 
         return $rows;
     }
 
+    /** The site here that the page goes to, or else the name the file has for its own. */
+    private function siteName(string $ref, ?int $siteId, ImportedPageReader $reader): ?string
+    {
+        $name = $siteId === null ? data_get($reader->relation($ref), 'attributes.name') : Site::query()->whereKey($siteId)->value('name');
+
+        return is_string($name) && trim($name) !== '' ? Str::limit(strip_tags($name), 80) : null;
+    }
+
     /**
-     * @param  array<string, mixed>  $envelope
+     * @param  list<array<array-key, mixed>>  $addresses  With the language ids of this install.
      * @return list<array{site_id: int|null, language_id: int|null, url: string}>
      */
-    private function extractUrls(array $envelope): array
+    private function extractUrls(array $addresses): array
     {
-        $owned = $envelope['owned_relations'] ?? null;
-        if (! is_array($owned)) {
-            return [];
-        }
-
-        $pageUrls = $owned['page_urls'] ?? null;
-        if (! is_array($pageUrls)) {
-            return [];
-        }
-
         $urls = [];
-        foreach ($pageUrls as $row) {
-            if (! is_array($row)) {
-                continue;
-            }
-
+        foreach ($addresses as $row) {
             $url = $row['url'] ?? null;
             if (! is_string($url)) {
                 continue;

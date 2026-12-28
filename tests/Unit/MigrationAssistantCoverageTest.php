@@ -261,7 +261,7 @@ it('keeps external preview, target registry, and notifications serializable', fu
         'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed,
         'source_filename' => 'complete.zip',
-        'result_summary' => ['pages_created' => '3'],
+        'result_summary' => ['pages_created' => '3', 'notes' => ['One thing', 'Another']],
     ]);
 
     $session->forceFill(['failure_reason' => 'Checksum mismatch'])->save();
@@ -282,6 +282,7 @@ it('keeps external preview, target registry, and notifications serializable', fu
             'outcome' => 'completed',
         ])
         ->and($completed->toMail(new stdClass)->introLines[0])->toContain('3')
+        ->and($completed->toMail(new stdClass)->introLines[1])->toBe(trans_choice('migration-assistant::imports.mail_notes', 2, ['count' => 2]))
         ->and($failed->via(new stdClass))->toBe(['mail', 'database'])
         ->and($failed->toArray(new stdClass))->toMatchArray([
             'outcome' => 'failed',
@@ -442,6 +443,7 @@ it('covers remaining migration assistant support adapters and admin page accesso
     $invalidReport = new ManifestValidationReport(errors: ['Schema version is unsupported.']);
     $listPage = new ListImportSessions;
     $listPage->cacheInteractsWithHeaderActions();
+
     $navigation = [];
     foreach ($listPage->getSubNavigation() as $item) {
         expect($item)->toBeInstanceOf(NavigationItem::class);

@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Enums\CapellPermission;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Language;
 use Capell\Core\Models\Layout;
+use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\PageUrl;
 use Capell\Core\Models\Site;
@@ -29,6 +31,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Enums\PackageType;
+use Capell\MigrationAssistant\Events\ImportCompleted;
 use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
@@ -53,12 +56,15 @@ use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 it('executes import handoffs only after the enclosing transaction commits', function (string $handoff, bool $commit): void {
     config()->set('migration-assistant.queue.connection', 'sync');
@@ -952,6 +958,108 @@ it('completes an import of a page exported by the native page export', function 
         ->and($session->result_summary['pages_skipped'] ?? null)->toBe(0)
         ->and(Page::query()->where('site_id', $site->getKey())->where('layout_id', $page->layout_id)->where('blueprint_id', $page->blueprint_id)->count())->toBe(1);
 });
+
+it('never imports the pages again when a step after the import fails', function (string $step): void {
+    // Bug caught: unused pictures were deleted before the result was saved, so one that could not be
+    // deleted put the import back in the queue, and every retry made the pages once more.
+    Exceptions::fake();
+    [$page, $session] = migrationAssistantReimportFixture('create');
+    PageUrl::query()->where('pageable_id', $page->getKey())->forceDelete();
+    $page->forceDelete();
+    $pagesBefore = Page::query()->count();
+    $fail = static fn (): never => throw new RuntimeException('Failed after the import: ' . $step);
+    $unused = Media::query()->forceCreate([
+        'model_type' => $session->getMorphClass(), 'model_id' => $session->getKey(), 'uuid' => (string) Str::uuid(), 'collection_name' => 'default',
+        'name' => 'unused', 'file_name' => 'unused.png', 'mime_type' => 'image/png', 'disk' => 'local', 'conversions_disk' => 'local', 'size' => 1,
+        'manipulations' => [], 'custom_properties' => [], 'generated_conversions' => [], 'responsive_images' => [],
+    ]);
+
+    match ($step) {
+        'pictures' => Media::deleting($fail),
+        'rollback report' => ImportRollbackReport::creating($fail),
+        'message' => Event::listen(ImportCompleted::class, $fail),
+        default => Page::created(static fn () => DB::afterCommit($fail)),
+    };
+
+    $job = new ExecuteImportPlanJob(executeImportPlanSessionKey($session));
+    $queueJob = Mockery::mock(Job::class);
+    $queueJob->shouldReceive('attempts')->andReturn(1);
+    $job->setJob($queueJob);
+    $run = static fn () => $job->handle(resolve(PackageReader::class), resolve(PageImportService::class), resolve(MediaIngestService::class));
+
+    // The queue tries a job again when it threw, and stops when it did not.
+    try {
+        $run();
+    } catch (Throwable) {
+        $run();
+    }
+
+    $session->refresh();
+
+    expect(Page::query()->count())->toBe($pagesBefore + 1)
+        ->and($session->status)->toBe(ImportSessionStatus::Completed)
+        ->and($session->result_summary['pages_created'] ?? null)->toBe(1)
+        ->and(ImportRollbackReport::query()->where('import_session_id', $session->getKey())->exists())->toBe($step !== 'rollback report')
+        ->and($session->result_summary['rollback_report_missing'] ?? false)->toBe($step === 'rollback report')
+        ->and(Media::query()->whereKey($unused->getKey())->exists())->toBe($step === 'pictures');
+    Exceptions::assertReported(static fn (RuntimeException $exception): bool => $exception->getMessage() === 'Failed after the import: ' . $step);
+})->with(['pictures', 'rollback report', 'message', 'work that waits for the commit']);
+
+it('keeps neither the pages nor a result when the result cannot be saved', function (): void {
+    [$page, $session] = migrationAssistantReimportFixture('create');
+    PageUrl::query()->where('pageable_id', $page->getKey())->forceDelete();
+    $page->forceDelete();
+    $pagesBefore = Page::query()->count();
+    ImportSession::updating(static function (ImportSession $saving): void {
+        throw_if($saving->isDirty('result_summary'), RuntimeException::class, 'The database went away');
+    });
+
+    expect(static fn () => executeImportPlanJob($session))->toThrow(RuntimeException::class, 'The database went away');
+
+    expect(Page::query()->count())->toBe($pagesBefore)
+        ->and($session->refresh()->status)->toBe(ImportSessionStatus::Failed)
+        ->and($session->result_summary)->toBeNull();
+});
+
+it('runs an import on a queue worker for somebody whose role is on that one site, with that role only', function (string $roleOn, ImportSessionStatus $status): void {
+    // Bug caught: a worker has no site selected, so a person with a role on the very site was refused there.
+    [$page, $session] = migrationAssistantReimportFixture('create');
+    $site = Site::query()->whereKey($page->site_id)->firstOrFail();
+    PageUrl::query()->where('pageable_id', $page->getKey())->forceDelete();
+    $page->forceDelete();
+    $pagesBefore = Page::query()->count();
+    $registrar = resolve(PermissionRegistrar::class);
+    config(['permission.teams' => true]);
+    $registrar->teams = true;
+
+    try {
+        $registrar->setPermissionsTeamId(null);
+        Permission::findOrCreate(CapellPermission::PublishPage->name(), 'web');
+        $role = Role::findOrCreate('importer-on-one-site', 'web');
+        $role->syncPermissions([Permission::findOrCreate(MigrationAssistantPermission::PageImport->value, 'web'), Permission::findOrCreate('Create:Page', 'web'), Permission::findOrCreate('Update:Page', 'web')]);
+        $importer = User::factory()->createOne();
+        $importer->assignRoleForSite($roleOn === 'this site' ? $site : Site::factory()->create(), $role);
+        $registrar->forgetCachedPermissions();
+        $session->forceFill(['user_id' => $importer->getKey()])->save();
+        Auth::forgetGuards();
+
+        executeImportPlanJob($session);
+
+        expect($session->refresh()->status)->toBe($status)
+            ->and(Page::query()->count())->toBe($pagesBefore + ($status === ImportSessionStatus::Completed ? 1 : 0))
+            // The role does not publish, and the import does not either.
+            ->and(Page::query()->where('site_id', $site->getKey())->published()->exists())->toBeFalse()
+            ->and($registrar->getPermissionsTeamId())->toBeNull();
+    } finally {
+        $registrar->setPermissionsTeamId(null);
+        $registrar->teams = false;
+        $registrar->forgetCachedPermissions();
+        config(['permission.teams' => false]);
+    }
+})->with([
+    'a role on this site' => ['this site', ImportSessionStatus::Completed],
+    'a role on another site' => ['another site', ImportSessionStatus::Failed],
+]);
 
 it('updates the existing page when a re-imported page is marked update', function (): void {
     // Bug caught: execution never read the page decisions, so "Update" created a second page and then

@@ -113,6 +113,7 @@ it('declares migration assistant install surfaces and contribution traceability'
         'import-session.retry',
         'import-session.rollback',
         'import-session.legal-hold',
+        'View:ImportPagesPage',
     ];
 
     expect($manifest)

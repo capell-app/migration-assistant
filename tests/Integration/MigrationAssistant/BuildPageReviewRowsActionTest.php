@@ -120,3 +120,19 @@ it('flags URL collisions against live pages and suggests update', function (): v
         ->and($rows[0]->suggestedAction)->toBe(PageReviewRow::ACTION_UPDATE)
         ->and($rows[0]->conflictMessages)->not->toBeEmpty();
 });
+
+it('names the site a page goes to, and the site in the file when it is not here', function (): void {
+    $site = Site::factory()->create(['name' => 'Acme Weddings']);
+    $uuid = (string) Str::uuid();
+    $ref = 'site:' . $site->getKey();
+    $package = new PackageReadResult(archivePath: '', manifest: [], integrity: [], payload: [
+        sprintf('pages/%s.json', $uuid) => pageReviewEnvelope($uuid, (int) $site->getKey(), '/about'),
+        'relations/sites/1.json' => (string) json_encode(['type' => 'site', 'ref' => $ref, 'id' => 1, 'attributes' => ['name' => 'Acme before the move']]),
+    ]);
+
+    $here = (new BuildPageReviewRowsAction)->run($package, resolvedSiteMap($site));
+    $missing = (new BuildPageReviewRowsAction)->run($package, new ResolutionMap(resolved: [], unresolved: []));
+
+    expect($here[0]->toArray()['site_name'])->toBe('Acme Weddings')
+        ->and($missing[0]->toArray()['site_name'])->toBe('Acme before the move');
+});

@@ -16,6 +16,7 @@ use Carbon\CarbonImmutable;
  *     source_environment: string,
  *     source_workspace_id: ?int,
  *     source_live_version_id: ?int,
+ *     includes_translations: bool,
  *     page_count: int,
  *     site_count: int,
  *     relation_counts: array<string, int>,
@@ -43,6 +44,7 @@ final readonly class PackageManifest
         public ?string $note = null,
         public array $checksums = [],
         public ?int $sourceWorkspaceId = null,
+        public bool $includesTranslations = true,
     ) {}
 
     /**
@@ -58,6 +60,7 @@ final readonly class PackageManifest
             'source_environment' => $this->sourceEnvironment,
             'source_workspace_id' => $this->sourceWorkspaceId,
             'source_live_version_id' => $this->sourceLiveVersionId,
+            'includes_translations' => $this->includesTranslations,
             'page_count' => $this->pageCount,
             'site_count' => $this->siteCount,
             'relation_counts' => $this->relationCounts,
@@ -83,6 +86,7 @@ final readonly class PackageManifest
             note: $this->note,
             checksums: $checksums,
             sourceWorkspaceId: $this->sourceWorkspaceId,
+            includesTranslations: $this->includesTranslations,
         );
     }
 }

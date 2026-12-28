@@ -33,7 +33,7 @@ final class SourceKeyImporter
     {
         $manifest = $session->manifest;
         $plan = is_array($manifest) && array_key_exists('write_plan', $manifest) ? DatabaseImportWritePlan::fromArray(is_array($manifest['write_plan']) ? $manifest['write_plan'] : []) : null;
-        if ($plan !== null) {
+        if ($plan instanceof DatabaseImportWritePlan) {
             $plan->assertTargetClass($targetClass);
 
             return $plan->within(fn (): SourceKeyImportResult => $this->importBound($session, $entityType, $sourceKey, $row, $targetClass, $apply, $force, $plan));
@@ -69,11 +69,12 @@ final class SourceKeyImporter
             throw new InvalidArgumentException('Invalid import source key.');
         }
 
-        if ($plan === null && ((new $targetClass)->getConnectionName() ?? DB::getDefaultConnection()) !== DB::getDefaultConnection()) {
+        if (! $plan instanceof DatabaseImportWritePlan && ((new $targetClass)->getConnectionName() ?? DB::getDefaultConnection()) !== DB::getDefaultConnection()) {
             throw new ImportRefusedException('Import target and source keys must use the same database connection.');
         }
 
         return $connection->transaction(function () use ($connection, $plan, $environment, $entityType, $sourceKey, $row, $targetClass, $apply, $force, $siteId, $sourceIdentity, $identityBound): SourceKeyImportResult {
+            PageTreeTurn::takeFor($connection, [$targetClass]);
             $identity = ['site_scope' => $siteId === null ? 'global' : 'site:' . $siteId, 'source_environment' => $environment, 'entity_type' => $entityType, 'source_key_hash' => hash('sha256', $sourceKey)];
             $mapping = $connection->table(TableName::resolve('import_source_keys'))->where($identity)->lockForUpdate()->first();
             $sourceChecksum = $this->checksum($row);
@@ -90,7 +91,7 @@ final class SourceKeyImporter
                     throw new ImportRefusedException('Source key target class changed.');
                 }
 
-                $target = ($plan === null ? $targetClass::query() : $targetClass::on($plan->writerConnection))->withoutGlobalScopes()->whereKey($mapping->target_id)->lockForUpdate()->first();
+                $target = ($plan instanceof DatabaseImportWritePlan ? $targetClass::on($plan->writerConnection) : $targetClass::query())->withoutGlobalScopes()->whereKey($mapping->target_id)->lockForUpdate()->first();
                 if (! $target instanceof $targetClass) {
                     throw new ImportRefusedException('Source key target no longer exists.');
                 }
@@ -101,7 +102,8 @@ final class SourceKeyImporter
                     throw new ImportRefusedException('Source key target requires a scalar key.');
                 }
 
-                $edited = ! hash_equals($mapping->target_checksum, $this->checksum($target->getAttributes()));
+                // An earlier version counted a page's place in the tree as well.
+                $edited = ! in_array($mapping->target_checksum, [$this->checksum(RollbackProvenance::withoutPlace($target)), $this->checksum($target->getAttributes())], true);
                 if ($edited && ! $force) {
                     return new SourceKeyImportResult('conflict', $key);
                 }
@@ -114,15 +116,20 @@ final class SourceKeyImporter
                 $originalKey = $key;
             }
 
+            if (PublicRecords::mustRefuse($target, $targetClass, $row)) {
+                return new SourceKeyImportResult('conflict', $originalKey ?? 0);
+            }
+
             $candidate = $target ?? new $targetClass;
-            if ($plan !== null) {
+            if ($plan instanceof DatabaseImportWritePlan) {
                 $candidate->setConnection($plan->writerConnection);
                 $plan->assertTarget($candidate);
             }
+
             $saved = $apply($candidate, $row);
             $plan?->assertTarget($saved);
             $key = $saved->getKey();
-            if ($plan === null && ($saved->getConnectionName() ?? DB::getDefaultConnection()) !== DB::getDefaultConnection()) {
+            if (! $plan instanceof DatabaseImportWritePlan && ($saved->getConnectionName() ?? DB::getDefaultConnection()) !== DB::getDefaultConnection()) {
                 throw new ImportRefusedException('Import target and source keys must use the same database connection.');
             }
 
@@ -131,10 +138,11 @@ final class SourceKeyImporter
             }
 
             $this->assertCreatedCandidateForFirstImport($mapping, $saved, $candidate);
+            PublicRecords::keepUnpublished($saved);
 
-            $saved = ($plan === null ? $targetClass::query() : $targetClass::on($plan->writerConnection))->withoutGlobalScopes()->whereKey($key)->lockForUpdate()->firstOrFail();
+            $saved = ($plan instanceof DatabaseImportWritePlan ? $targetClass::on($plan->writerConnection) : $targetClass::query())->withoutGlobalScopes()->whereKey($key)->lockForUpdate()->firstOrFail();
             $this->assertSite($saved, $siteId);
-            $values = ['target_class' => $targetClass, 'target_id' => (string) $key, 'source_checksum' => $sourceChecksum, 'target_checksum' => $this->checksum($saved->getAttributes()), 'updated_at' => now()];
+            $values = ['target_class' => $targetClass, 'target_id' => (string) $key, 'source_checksum' => $sourceChecksum, 'target_checksum' => $this->checksum(RollbackProvenance::withoutPlace($saved)), 'updated_at' => now()];
             if (is_string($sourceIdentity)) {
                 $values['source_identity'] = $sourceIdentity;
             }

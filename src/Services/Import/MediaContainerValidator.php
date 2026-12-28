@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Services\Import;
 
-use RuntimeException;
+use Capell\MigrationAssistant\Exceptions\UnsupportedImportedMediaException;
 
 /**
  * Framing checks do not prove that container payloads contain only codec data:
@@ -343,7 +343,7 @@ final class MediaContainerValidator
             0 => 44100,
             1 => 48000,
             2 => 32000,
-            default => throw new RuntimeException('Unsupported media content.'),
+            default => throw new UnsupportedImportedMediaException('Unsupported media content.'),
         } >> match ($version) {
             3 => 0,
             2 => 1,

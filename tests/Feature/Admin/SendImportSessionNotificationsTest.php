@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Contracts\Permissions\UserAccess;
 use Capell\Core\Facades\CapellCore;
+use Capell\Core\Models\Site;
+use Capell\Core\Support\Permissions\DeveloperTools;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Events\ImportCompleted;
@@ -158,4 +161,22 @@ it('skips delivery when the session has no initiating user and no recipient role
     (new SendImportSessionNotifications)->handleCompleted(new ImportCompleted($session));
 
     Notification::assertNothingSent();
+});
+
+it('tells only people who may open the import inside an application\'s own panel', function (): void {
+    config(['capell.install.mode' => 'embedded', 'migration-assistant.notifications.recipients.completed' => ['administrator', 'editor']]);
+    Notification::fake();
+    $site = Site::factory()->createOne();
+    $access = resolve(UserAccess::class);
+    [$initiator, $owner, $administrator, $editor] = User::factory()->count(4)->create();
+    $access->assignOnSite($initiator, $site, 'editor');
+    $access->assignOnSite($administrator, $site, 'administrator');
+    $access->assignGlobally($editor, 'editor');
+    $access->assignGlobally($owner, 'administrator');
+    $owner->forceFill([DeveloperTools::COLUMN => true])->save();
+
+    (new SendImportSessionNotifications)->handleCompleted(new ImportCompleted(makeImportSessionForNotification($initiator->getKey())));
+
+    Notification::assertSentTo([$initiator, $owner], ImportCompletedNotification::class);
+    Notification::assertNotSentTo([$administrator, $editor], ImportCompletedNotification::class);
 });

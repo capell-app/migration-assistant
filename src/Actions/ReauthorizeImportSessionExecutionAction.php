@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Actions;
 
 use BackedEnum;
+use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\Admin\Support\SiteScope;
 use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Contracts\PageImportTargetResolver;
@@ -112,15 +113,15 @@ final class ReauthorizeImportSessionExecutionAction
         PackageReadResult $package,
         ResolutionMap $resolutionMap,
     ): void {
-        if ($session->kind === ImportSessionKind::SiteImport) {
-            $this->assertGlobalImportPermission($actor);
+        $isSiteImport = $session->kind === ImportSessionKind::SiteImport;
 
-            return;
+        if ($isSiteImport) {
+            $this->assertGlobalImportPermission($actor);
         }
 
-        $targetSites = $this->targetSites($package, $resolutionMap);
+        $targetSites = $this->targetSites($package, $resolutionMap, $isSiteImport);
 
-        if ($targetSites === []) {
+        if (! $isSiteImport && $targetSites === []) {
             throw $this->denied('execution_target_missing');
         }
 
@@ -139,26 +140,31 @@ final class ReauthorizeImportSessionExecutionAction
 
     private function assertGlobalImportPermission(Authenticatable $actor): void
     {
-        if (! method_exists($actor, 'can') || $actor->can(MigrationAssistantPermission::PageImport->value) !== true) {
+        if (! CapellAbility::allowsFor($actor, MigrationAssistantPermission::PageImport->value)) {
             throw $this->denied('execution_permission_revoked');
         }
     }
 
     private function hasImportPermissionForSite(Authenticatable $actor, Site $site): bool
     {
-        if (! method_exists($actor, 'hasPermissionForSite')) {
-            return false;
-        }
-
-        return $actor->hasPermissionForSite($site, MigrationAssistantPermission::PageImport->value) === true;
+        return CapellAbility::allowsOnSite($actor, MigrationAssistantPermission::PageImport->value, $site);
     }
 
     /**
+     * Every site that is here already and that the import can write to. A site import can also give a
+     * web address to a site without a page in the file, so all sites it found here count.
+     *
      * @return list<Site>
      */
-    private function targetSites(PackageReadResult $package, ResolutionMap $resolutionMap): array
+    private function targetSites(PackageReadResult $package, ResolutionMap $resolutionMap, bool $isSiteImport): array
     {
         $siteIds = [];
+
+        foreach ($isSiteImport ? $resolutionMap->resolved : [] as $reference => $resolution) {
+            if (str_starts_with($reference, 'site:')) {
+                $siteIds[] = $resolution->localId;
+            }
+        }
 
         foreach ($package->payload as $entryPath => $contents) {
             if (! str_starts_with($entryPath, 'pages/')) {
@@ -175,7 +181,10 @@ final class ReauthorizeImportSessionExecutionAction
             $siteId = $this->targetSiteId($descriptor, $resolutionMap);
 
             if ($siteId === null) {
-                throw $this->denied('execution_target_missing');
+                // A site import creates the site of this page, or leaves the page out.
+                throw_unless($isSiteImport, $this->denied('execution_target_missing'));
+
+                continue;
             }
 
             $siteIds[] = $siteId;
@@ -204,16 +213,14 @@ final class ReauthorizeImportSessionExecutionAction
      */
     private function targetSiteId(array $descriptor, ResolutionMap $resolutionMap): int|string|null
     {
-        $sharedRelations = is_array($descriptor['shared_relations'] ?? null) ? $descriptor['shared_relations'] : [];
-        $siteRelation = is_array($sharedRelations['site'] ?? null) ? $sharedRelations['site'] : [];
-        $siteReference = $siteRelation['ref'] ?? null;
+        $siteReference = data_get($descriptor, 'shared_relations.site.ref');
 
         if (is_string($siteReference)) {
             return $resolutionMap->localIdFor($siteReference);
         }
 
-        $attributes = is_array($descriptor['attributes'] ?? null) ? $descriptor['attributes'] : [];
-        $siteId = $attributes['site_id'] ?? null;
+        // Only asked about, never written to: the import leaves out a page that does not name its site.
+        $siteId = data_get($descriptor, 'attributes.site_id');
 
         return is_int($siteId) || (is_string($siteId) && is_numeric($siteId)) ? $siteId : null;
     }

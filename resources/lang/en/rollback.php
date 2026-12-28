@@ -11,6 +11,6 @@ return [
     'manual_heading' => 'Rollback cannot undo these changes. After running the rollback, undo each one by hand:',
     'role_grant_team' => ' (team :team)',
     'role_grant_name' => ' (:name)',
-    'role_grant_privileged' => 'Review this first: role :role:name gives admin access, and its grant to :type #:model:team stays in :table unless the rollback removes that user or role. The rollback cannot tell an import-made grant from one added by hand. Remove it unless this account should keep admin access, then run `php artisan permission:cache-reset`.',
-    'role_grant_kept' => 'Role :role on :type #:model:team stays in :table unless the rollback removes that user or role, and the rollback cannot tell an import-made grant from one added by hand. Remove it if it should go, then run `php artisan permission:cache-reset`.',
+    'role_grant_privileged' => 'Review this first: role :role:name gives admin access, and its grant to :type #:model:team stays in :table. The rollback cannot tell an import-made grant from one added by hand. Remove it unless this account should keep admin access, then run `php artisan permission:cache-reset`.',
+    'role_grant_kept' => 'Role :role on :type #:model:team stays in :table, because the rollback cannot tell an import-made grant from one added by hand. Remove it if it should go, then run `php artisan permission:cache-reset`.',
 ];

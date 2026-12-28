@@ -19,6 +19,26 @@ final class DescribeImportResultAction
     use AsFake;
     use AsObject;
 
+    /**
+     * The result under the names the finished screen reads. It showed 0 for every import.
+     *
+     * @param  array<array-key, mixed>  $summary
+     * @param  array<array-key, mixed>  $validation
+     * @return array<array-key, mixed>
+     */
+    public static function forScreen(array $summary, array $validation = []): array
+    {
+        $counts = self::counts($summary);
+        $matched = data_get($validation, 'relations.match');
+
+        return [
+            ...$summary,
+            'pages_imported' => $counts['pages'] + $counts['updated'],
+            'media_ingested' => $counts['media'],
+            'relations_resolved' => $counts['links'] > 0 || ! is_int($matched) ? $counts['links'] : $matched,
+        ];
+    }
+
     /** True when the import ran to the end and wrote nothing. */
     public static function importedNothing(mixed $summary): bool
     {

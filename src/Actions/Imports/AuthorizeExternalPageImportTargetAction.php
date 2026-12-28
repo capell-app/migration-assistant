@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions\Imports;
 
-use Capell\Admin\Support\SiteScope;
 use Capell\Core\Enums\BlueprintSubjectEnum;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Site;
+use Capell\Core\Support\Permissions\PermissionTeamContext;
+use Capell\Core\Support\Permissions\SiteAccess;
 use Capell\MigrationAssistant\Data\ExternalPageImportTargetData;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -36,7 +37,9 @@ final class AuthorizeExternalPageImportTargetAction
         }
 
         $site = Site::query()->find($requestedTarget->siteId);
-        if (! $site instanceof Site || ! SiteScope::actorCanUseSite($actor, $site)) {
+        // A command and a queue have no site selected, so there every site counts on which this person holds a role.
+        $access = SiteAccess::forActor($actor, acrossAssignedSites: PermissionTeamContext::activeTeamId() === null);
+        if (! $site instanceof Site || ! $access->can($site)) {
             throw new AuthorizationException((string) __('migration-assistant::imports.external_target_site_not_authorized'));
         }
 

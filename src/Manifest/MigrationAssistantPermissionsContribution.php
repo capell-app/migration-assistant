@@ -23,6 +23,7 @@ final class MigrationAssistantPermissionsContribution implements DeclaresPermiss
         'import-session.retry',
         'import-session.rollback',
         'import-session.legal-hold',
+        'View:ImportPagesPage',
     ];
 
     public static function compatibleCapellApiVersion(): string
@@ -42,9 +43,9 @@ final class MigrationAssistantPermissionsContribution implements DeclaresPermiss
         ));
     }
 
-    /** Translation keys cannot hold dots, which Laravel reads as nesting. */
+    /** Translation keys cannot hold dots, which Laravel reads as nesting, and a colon would read as a package's name. */
     private static function translationKey(string $key): string
     {
-        return str_replace('.', '_', $key);
+        return str_replace(['.', ':'], '_', $key);
     }
 }

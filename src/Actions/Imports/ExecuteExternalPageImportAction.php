@@ -23,6 +23,8 @@ use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
 use Capell\MigrationAssistant\Services\Import\PageImportService;
 use Capell\MigrationAssistant\Services\Import\ResolutionMap;
+use Capell\MigrationAssistant\Support\ImportActor;
+use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Str;
 use Lorisleiva\Actions\Concerns\AsFake;
@@ -31,7 +33,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * @method static ExternalPageImportExecutionResult run(ExternalImportPreview $preview, ExternalPageImportTargetData|array<string, mixed> $defaultPageAttributes, ?string $sourceFilename = null, ?string $targetLabel = null, ?ImportSession $existingSession = null, bool $finalize = true, ?Authenticatable $actor = null)
+ * @method static ExternalPageImportExecutionResult run(ExternalImportPreview $preview, ExternalPageImportTargetData|array<string, mixed> $defaultPageAttributes, ?string $sourceFilename = null, ?string $targetLabel = null, ?ImportSession $existingSession = null, bool $finalize = true, ?Authenticatable $actor = null, ?Closure $afterCreating = null)
  */
 final class ExecuteExternalPageImportAction
 {
@@ -40,6 +42,7 @@ final class ExecuteExternalPageImportAction
 
     /**
      * @param  ExternalPageImportTargetData|array<string, mixed>  $defaultPageAttributes
+     * @param  (Closure(list<int>): mixed)|null  $afterCreating  Given the new pages before anybody else can see or change them.
      */
     public function handle(
         ExternalImportPreview $preview,
@@ -49,11 +52,35 @@ final class ExecuteExternalPageImportAction
         ?ImportSession $existingSession = null,
         bool $finalize = true,
         ?Authenticatable $actor = null,
+        ?Closure $afterCreating = null,
     ): ExternalPageImportExecutionResult {
         $authorizedTarget = AuthorizeExternalPageImportTargetAction::run(
             $this->targetData($defaultPageAttributes),
             $actor,
         );
+
+        return ImportActor::run($actor, fn (): ExternalPageImportExecutionResult => $this->importInto(
+            $authorizedTarget,
+            $preview,
+            $sourceFilename,
+            $targetLabel,
+            $existingSession,
+            $finalize,
+            $afterCreating,
+        ), $authorizedTarget->siteId);
+    }
+
+    /** @param  (Closure(list<int>): mixed)|null  $afterCreating */
+    private function importInto(
+        ExternalPageImportTargetData $authorizedTarget,
+        ExternalImportPreview $preview,
+        ?string $sourceFilename,
+        ?string $targetLabel,
+        ?ImportSession $existingSession,
+        bool $finalize,
+        ?Closure $afterCreating,
+    ): ExternalPageImportExecutionResult {
+        $actor = auth()->user();
         $defaultPageAttributes = $authorizedTarget->pageAttributes();
 
         $this->assertPreviewCanExecute($preview, $defaultPageAttributes);
@@ -66,6 +93,10 @@ final class ExecuteExternalPageImportAction
                 new ResolutionMap(resolved: [], unresolved: []),
                 is_numeric($session->getRawOriginal('target_id')) ? (int) $session->getRawOriginal('target_id') : null,
                 $authorizedTarget->siteId,
+                null,
+                [],
+                $actor,
+                $afterCreating,
             );
 
             if (! $finalize) {
@@ -78,6 +109,7 @@ final class ExecuteExternalPageImportAction
                         if (data_get($session->manifest, 'wordpress_wxr.format') !== 'capell-wordpress-wxr-spool-v1') {
                             throw $throwable;
                         }
+
                         report($throwable);
                         $session->forceFill(['result_summary' => array_replace($session->result_summary ?? [], ['rollback_report_missing' => true])])->save();
                     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Services\Import;
 
 use Capell\MigrationAssistant\Actions\StoreImportedMediaAction;
+use Capell\MigrationAssistant\Exceptions\UnsupportedImportedMediaException;
 use Illuminate\Database\Eloquent\Model;
 use RuntimeException;
 use ZipArchive;
@@ -38,6 +39,9 @@ final class MediaIngestService
     }
 
     /**
+     * A file of a kind Capell does not store is left out of the result: it must not cost
+     * somebody the pages it was on.
+     *
      * @param  array<int, array<string, mixed>>  $descriptors
      * @return array<string, int|string>
      */
@@ -58,7 +62,12 @@ final class MediaIngestService
                     continue;
                 }
 
-                $localIdsByRef[$ref] = $this->ingestFromOpenArchive($archive, $descriptor, $temporaryOwner);
+                try {
+                    // The same picture on two pages becomes two, as each page owns its pictures.
+                    $localIdsByRef[$ref] = $this->ingestFromOpenArchive($archive, $descriptor, $temporaryOwner, array_values($localIdsByRef));
+                } catch (UnsupportedImportedMediaException) {
+                    continue;
+                }
             }
         } finally {
             $archive->close();
@@ -68,10 +77,40 @@ final class MediaIngestService
     }
 
     /**
+     * Stores a picture that is a file of its own and has no media record, at $path on the public disk.
+     *
+     * @param  array<array-key, mixed>  $descriptor  shape: checksum (sha256-hex), file_name
+     */
+    public function storeUpload(string $archivePath, array $descriptor, string $path): void
+    {
+        $checksum = is_string($descriptor['checksum'] ?? null) ? $descriptor['checksum'] : '';
+        $fileName = is_string($descriptor['file_name'] ?? null) ? $descriptor['file_name'] : '';
+        $extension = pathinfo($fileName, PATHINFO_EXTENSION);
+        $archive = $this->openArchive($archivePath);
+
+        try {
+            [$stream] = $this->verifiedMediaStream(
+                $archive,
+                sprintf('media/%s%s', substr($checksum, strlen('sha256-')), $extension === '' ? '' : '.' . $extension),
+                $checksum,
+            );
+
+            try {
+                (new StoreImportedMediaAction)->storeUpload($stream, $path);
+            } finally {
+                fclose($stream);
+            }
+        } finally {
+            $archive->close();
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $descriptor
+     * @param  list<int|string>  $taken  Local media ids other pictures of this import got already.
      * @return int|string the local media id (existing or newly created)
      */
-    private function ingestFromOpenArchive(ZipArchive $archive, array $descriptor, Model $temporaryOwner): int|string
+    private function ingestFromOpenArchive(ZipArchive $archive, array $descriptor, Model $temporaryOwner, array $taken = []): int|string
     {
         $checksum = is_string($descriptor['checksum'] ?? null) ? $descriptor['checksum'] : '';
         throw_if($checksum === '' || ! str_starts_with($checksum, 'sha256-'), RuntimeException::class, 'Media descriptor is missing a sha256 checksum.');
@@ -97,6 +136,7 @@ final class MediaIngestService
                 $size,
                 $temporaryOwner,
                 $collectionName,
+                taken: $taken,
             )->getKey();
         } finally {
             fclose($mediaStream);

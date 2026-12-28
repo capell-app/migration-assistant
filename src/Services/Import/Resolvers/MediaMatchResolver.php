@@ -6,6 +6,7 @@ namespace Capell\MigrationAssistant\Services\Import\Resolvers;
 
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
+use Capell\MigrationAssistant\Support\PictureBytes;
 use Illuminate\Database\Eloquent\Builder;
 use Override;
 
@@ -42,7 +43,10 @@ final class MediaMatchResolver implements MatchResolver
 
         $fileName = $descriptor['file_name'] ?? null;
         if (is_string($fileName) && $fileName !== '') {
-            $model = (clone $query)->where('file_name', $fileName)->first();
+            // Another picture may well have the same name, so known bytes have to be the same too.
+            $model = is_string($checksum) && $checksum !== ''
+                ? (clone $query)->where('file_name', $fileName)->limit(50)->get()->first(static fn (Media $media): bool => PictureBytes::same($media, $descriptor))
+                : (clone $query)->where('file_name', $fileName)->first();
             if ($model instanceof Media) {
                 return new MatchResolution(
                     localId: $model->getKey(),

@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Notifications;
 
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportDestinationAction;
+use Capell\MigrationAssistant\Data\ImportDestinationData;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\ImportNotes;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -52,12 +55,23 @@ class ImportCompletedNotification extends Notification implements ShouldBeEncryp
     public function toMail(object $notifiable): MailMessage
     {
         $counts = $this->resultCounts();
+        $session = $this->session();
+        $notes = ImportNotes::from($session?->result_summary);
+        $destination = $session instanceof ImportSession ? rescue(static fn (): ?ImportDestinationData => DescribeImportDestinationAction::run($session)) : null;
 
-        return (new MailMessage)
-            ->subject(__('capell-admin::exchanger.mail.completed_subject'))
-            ->line(trans_choice('capell-admin::exchanger.mail.completed_intro', $counts['pages'], [
-                'pages' => $counts['pages'],
-            ]))
+        $message = (new MailMessage)
+            ->subject(__('migration-assistant::imports.mail_completed_subject', ['name' => $session->target_label ?? $session->source_filename ?? $this->importSessionId]))
+            ->line(__('migration-assistant::imports.mail_completed_intro', ['pages' => $counts['pages']]));
+
+        if ($destination instanceof ImportDestinationData) {
+            $message->line($destination->message);
+        }
+
+        if ($notes !== []) {
+            $message->line(trans_choice('migration-assistant::imports.mail_notes', count($notes), ['count' => count($notes)]));
+        }
+
+        return $message
             ->action(__('capell-admin::exchanger.mail.completed_cta'), $this->resolveSessionUrl());
     }
 

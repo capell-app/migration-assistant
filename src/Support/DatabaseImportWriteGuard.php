@@ -107,6 +107,7 @@ final class DatabaseImportWriteGuard
                     $reader->select('SELECT 1 FROM ' . self::qualifiedTable($reader, $table) . ' LIMIT 1');
                 }
 
+                PageTreeTurn::takeFor($writer, array_keys($plan->targets));
                 foreach (array_merge(array_values($plan->targets), array_values(array_diff_key($plan->storage, ['database_source_label_locks' => true]))) as $table) {
                     $writer->select('SELECT 1 FROM ' . self::qualifiedTable($writer, $table) . ' LIMIT 1 FOR UPDATE');
                 }

@@ -2,11 +2,14 @@
 
 declare(strict_types=1);
 
+use Capell\Admin\Filament\Resources\Pages\PageResource;
+use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
 use Capell\MigrationAssistant\Support\ChecksumGenerator;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Support\Facades\Queue;
@@ -143,17 +146,51 @@ it('transitions to completed step with result_summary surfaced', function (): vo
             'pages_imported' => 7,
             'relations_resolved' => 3,
             'media_ingested' => 2,
+            'notes' => ['The polls on <b>About</b> are not in the file.'],
         ],
     ])->save();
 
     $component->call('refreshStatus')
-        ->assertSet('step', ImportPagesPage::STEP_COMPLETED);
+        ->assertSet('step', ImportPagesPage::STEP_COMPLETED)
+        // What did not arrive stands on the page itself, and a page name in it is only text.
+        ->assertSee(__('migration-assistant::imports.result_notes_heading'))
+        ->assertSee('The polls on <b>About</b> are not in the file.')
+        ->assertDontSeeHtml('<b>About</b>');
 
     expect($component->get('resultSummary'))->toMatchArray([
         'pages_imported' => 7,
         'relations_resolved' => 3,
         'media_ingested' => 2,
     ])->and($component->get('sessionStatus'))->toBe(ImportSessionStatus::Completed->value);
+});
+
+it('shows how many pages and pictures the import really wrote', function (): void {
+    // Bug caught: the screen read other names than the import stores, and always said 0.
+    $component = bootExecuteWizardToDispatch('execute-counts.zip', 'Counting WS');
+    ImportSession::query()->whereKey($component->get('sessionId'))->sole()->forceFill([
+        'status' => ImportSessionStatus::Completed,
+        'result_summary' => new ImportExecutionReport(21, 0, [], [], mediaReassigned: 34, updatedPageIds: [5, 6])->toArray(),
+    ])->save();
+
+    $text = preg_replace('/\s+/', ' ', strip_tags($component->call('refreshStatus')->html()));
+
+    expect($text)->toContain(__('capell-admin::exchanger.result_pages_imported') . ' 23')
+        ->toContain(__('capell-admin::exchanger.result_media_ingested') . ' 34');
+});
+
+it('says on the finished screen where the pages are, with a way to them', function (): void {
+    // Bug caught: the screen said that the import was completed and left it to the reader to find the pages.
+    $page = Page::factory()->create(['visible_from' => now()->subDay()]);
+    $component = bootExecuteWizardToDispatch('execute-where.zip', 'Where WS');
+    ImportSession::query()->whereKey($component->get('sessionId'))->sole()->forceFill([
+        'status' => ImportSessionStatus::Completed,
+        'result_summary' => new ImportExecutionReport(1, 0, [$page->id], [])->toArray(),
+    ])->save();
+
+    $component->call('refreshStatus')
+        ->assertSee(__('migration-assistant::imports.destination.heading'))
+        ->assertSee(__('migration-assistant::imports.destination.live', ['live' => 1]))
+        ->assertSee(PageResource::getUrl('index'), false);
 });
 
 it('transitions to failed step when the session status is Failed', function (): void {

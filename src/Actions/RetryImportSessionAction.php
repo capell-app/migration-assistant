@@ -180,7 +180,10 @@ final class RetryImportSessionAction
             }
         }
 
-        return $deleted + count($skipped) === count($createdModels);
+        // What has no bin stays, and the same import uses it again.
+        $stays = $execution['stays'] ?? [];
+
+        return $deleted + count($skipped) + (is_array($stays) ? count($stays) : 0) === count($createdModels);
     }
 
     private function dispatchRetry(ImportSession $session): ImportSession

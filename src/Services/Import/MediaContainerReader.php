@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Services\Import;
 
+use Capell\MigrationAssistant\Exceptions\UnsupportedImportedMediaException;
 use HashContext;
-use RuntimeException;
 
 /** Fixed-size buffering keeps marker walks linear, including JPEG entropy data. */
 final class MediaContainerReader
@@ -25,7 +25,7 @@ final class MediaContainerReader
     public function require(bool $condition): void
     {
         if (! $condition) {
-            throw new RuntimeException('Unsupported media content.');
+            throw new UnsupportedImportedMediaException('Unsupported media content.');
         }
     }
 
@@ -95,7 +95,7 @@ final class MediaContainerReader
 
         $buffer = fread($this->stream, 8192);
         if ($buffer === false || $buffer === '') {
-            throw new RuntimeException('Unsupported media content.');
+            throw new UnsupportedImportedMediaException('Unsupported media content.');
         }
         $this->buffer = $buffer;
         $this->offset = 0;

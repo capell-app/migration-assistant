@@ -5,19 +5,24 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Filament\Pages;
 
 use BackedEnum;
-use BezhanSalleh\FilamentShield\Traits\HasPageShield;
+use Capell\Admin\Filament\Concerns\HasCapellPageShield;
+use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\MigrationAssistant\Actions\Imports\ActorCanStartPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\AdvancePageImportToValidationAction;
 use Capell\MigrationAssistant\Actions\Imports\BindMigrationArchiveUploadAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportDestinationAction;
 use Capell\MigrationAssistant\Actions\Imports\DispatchPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\RefreshPageImportStatusAction;
+use Capell\MigrationAssistant\Actions\Imports\ResolvePageImportSessionAction;
 use Capell\MigrationAssistant\Actions\Imports\StartPageImportAction;
+use Capell\MigrationAssistant\Data\ImportDestinationData;
 use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportStatusData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
+use Capell\MigrationAssistant\Models\ImportSession;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Concerns\InteractsWithForms;
@@ -37,8 +42,8 @@ use Throwable;
 
 class ImportPagesPage extends Page implements HasForms
 {
-    use HasPageShield {
-        canAccess as shieldCanAccess;
+    use HasCapellPageShield {
+        canAccess as rolesAllowThisPage;
     }
     use InteractsWithForms;
 
@@ -115,7 +120,7 @@ class ImportPagesPage extends Page implements HasForms
     #[Override]
     public static function canAccess(): bool
     {
-        return static::shieldCanAccess() && ActorCanStartPageImportAction::run(auth()->user());
+        return static::rolesAllowThisPage() && ActorCanStartPageImportAction::run(auth()->user());
     }
 
     #[Override]
@@ -154,7 +159,9 @@ class ImportPagesPage extends Page implements HasForms
             ->statePath('data')
             ->components([
                 Section::make(__('capell-admin::exchanger.upload_package'))
-                    ->description(__('capell-admin::exchanger.upload_package_description'))
+                    ->description(fn (): string => DescribeImportDestinationAction::keepsImportsApart()
+                        ? (string) __('capell-admin::exchanger.upload_package_description')
+                        : (string) __('migration-assistant::imports.destination.upload_description'))
                     ->schema([
                         FileUpload::make('archive')
                             ->label(__('capell-admin::exchanger.package_archive'))
@@ -165,8 +172,12 @@ class ImportPagesPage extends Page implements HasForms
                             ->required()
                             ->storeFileNamesIn('archive_filename'),
                         TextInput::make('workspace_name')
-                            ->label(__('capell-admin::exchanger.workspace_name'))
-                            ->helperText(__('capell-admin::exchanger.workspace_name_help'))
+                            ->label(fn (): string => DescribeImportDestinationAction::keepsImportsApart()
+                                ? (string) __('capell-admin::exchanger.workspace_name')
+                                : (string) __('migration-assistant::imports.destination.import_name'))
+                            ->helperText(fn (): string => DescribeImportDestinationAction::keepsImportsApart()
+                                ? (string) __('capell-admin::exchanger.workspace_name_help')
+                                : (string) __('migration-assistant::imports.destination.import_name_help'))
                             ->maxLength(120)
                             ->required(),
                         TextInput::make('note')
@@ -346,6 +357,23 @@ class ImportPagesPage extends Page implements HasForms
         return $this->targetUrl;
     }
 
+    /** Whether this import waits apart from the site. One that does not reaches visitors as soon as it has run. */
+    public function goesApart(): bool
+    {
+        $session = $this->importSession();
+
+        return $session instanceof ImportSession
+            ? $session->targetContextId() !== null
+            : DescribeImportDestinationAction::keepsImportsApart();
+    }
+
+    public function importDestination(): ?ImportDestinationData
+    {
+        $session = $this->importSession();
+
+        return $session instanceof ImportSession ? DescribeImportDestinationAction::run($session) : null;
+    }
+
     public function confirmationMatches(): bool
     {
         if ($this->confirmationExpected === '') {
@@ -380,7 +408,7 @@ class ImportPagesPage extends Page implements HasForms
 
     public function canUpdateSharedRelations(): bool
     {
-        return auth()->user()?->can(MigrationAssistantPermission::PageImportUpdateSharedRelations->value) ?? false;
+        return CapellAbility::allows(MigrationAssistantPermission::PageImportUpdateSharedRelations->value);
     }
 
     /**
@@ -394,7 +422,7 @@ class ImportPagesPage extends Page implements HasForms
      */
     public function canPublishLive(): bool
     {
-        return auth()->user()?->can(MigrationAssistantPermission::PageImportPublishLive->value) ?? false;
+        return CapellAbility::allows(MigrationAssistantPermission::PageImportPublishLive->value);
     }
 
     /**
@@ -408,6 +436,11 @@ class ImportPagesPage extends Page implements HasForms
     protected function uploadRequiredError(): string
     {
         return StartPageImportAction::ERROR_UPLOAD_REQUIRED;
+    }
+
+    private function importSession(): ?ImportSession
+    {
+        return $this->sessionId === null ? null : ResolvePageImportSessionAction::run($this->sessionId);
     }
 
     private function decisionData(): PageImportDecisionData

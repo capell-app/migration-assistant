@@ -10,6 +10,7 @@ use Capell\MigrationAssistant\Support\DatabaseServerIdentity;
 use Capell\MigrationAssistant\Support\SafeFailureCause;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -24,6 +25,7 @@ function fakeMysqlServer(array $server): Closure
         if (str_contains($sql, 'VERSION()')) {
             return (object) ['version' => $server['version']];
         }
+
         preg_match_all('/(@@\w+|DATABASE\(\))\s+AS\s+(\w+)/', $sql, $matches, PREG_SET_ORDER);
         $row = [];
         foreach ($matches as [, $expression, $alias]) {
@@ -86,11 +88,37 @@ it('refuses a repoint to another host or database even when the server identity 
     unlink($file);
 });
 
+it('recognises an unchanged source when the database gives the stored keys back in another order', function (): void {
+    // Bug caught: MySQL orders the keys of a JSON object itself, so every import was refused as "bound to a different database server".
+    $file = tempnam(sys_get_temp_dir(), 'tuple-order');
+    config(['database.connections.tuple_order' => ['driver' => 'sqlite', 'host' => 'Old.Example.Test', 'port' => 3306, 'database' => $file, 'prefix' => '']]);
+    $register = resolve(RegisterDatabaseSourceLabelAction::class);
+    $register->handle('order-label', 'tuple_order', false, false);
+    // As it comes back on this database: this is the whole fault on MySQL.
+    $register->handle('order-label', 'tuple_order', false, false);
+
+    $tuple = ['host' => 'old.example.test', 'port' => '3306', 'driver' => 'sqlite', 'database' => realpath($file)];
+    $changed = static fn (string $key, mixed $value): string => json_encode([...$tuple, $key => $value], JSON_THROW_ON_ERROR);
+
+    expect(DatabaseServerIdentity::tupleMatches(json_encode($tuple, JSON_THROW_ON_ERROR), 'tuple_order'))->toBeTrue()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('host', 'other.example.test'), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('port', '3307'), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('port', 3306), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('driver', 'mysql'), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('database', '/elsewhere'), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches($changed('extra', 'x'), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches(json_encode(array_diff_key($tuple, ['port' => '']), JSON_THROW_ON_ERROR), 'tuple_order'))->toBeFalse()
+        ->and(DatabaseServerIdentity::tupleMatches(null, 'tuple_order'))->toBeFalse();
+    DB::purge('tuple_order');
+    unlink($file);
+});
+
 it('binds a source label to the server behind the connection, not to its configuration', function (): void {
     config(['database.connections.label_fixture' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
     $register = resolve(RegisterDatabaseSourceLabelAction::class);
     $register->handle('server-label', 'label_fixture', false, false);
     $register->handle('server-label', 'label_fixture', false, false);
+
     $first = DatabaseServerIdentity::forConnection('label_fixture');
 
     DB::purge('label_fixture');
@@ -117,6 +145,7 @@ it('records the server identity in the source manifest', function (): void {
 it('describes a query failure by SQLSTATE and driver code only, never by message text', function (): void {
     $driver = new PDOException("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'o\'brien@x' for key 'users.users_email_unique'");
     $driver->errorInfo = ['23000', 1062, "Duplicate entry 'o\'brien@x'"];
+
     $query = new QueryException('mysql', 'insert into users (email) values (?)', ["o'brien@x"], $driver);
 
     $description = SafeFailureCause::describe($query);
@@ -130,9 +159,9 @@ it('names an exception that is not on the allow-list by class alone', function (
 })->with([
     'carbon parse error' => function (): Throwable {
         try {
-            Carbon\Carbon::parse("o'brien@x is not a date");
-        } catch (Throwable $exception) {
-            return $exception;
+            Date::parse("o'brien@x is not a date");
+        } catch (Throwable $throwable) {
+            return $throwable;
         }
 
         return new LogicException('Carbon accepted the value.');
@@ -146,6 +175,14 @@ it('shows the fixed text of an allow-listed refusal', function (): void {
     $refusal = new ImportRefusedException('The source label "x" is bound to a different database server.');
 
     expect(SafeFailureCause::describe($refusal))->toBe(ImportRefusedException::class . ': The source label "x" is bound to a different database server.');
+});
+
+it('shows a refusal that names many tables to its end', function (): void {
+    // Bug caught: the list of missing rights was cut, and with it the last tables and what to do.
+    $tables = implode(', ', array_map(static fn (int $number): string => 'capell_import_rollback_reports_' . $number, range(1, 20)));
+    $refusal = new ImportRefusedException((string) __('migration-assistant::commands.in_place.writer_lacks', ['rights' => $tables]));
+
+    expect(SafeFailureCause::describe($refusal))->toContain('capell_import_rollback_reports_20')->toEndWith('Grant them and try again.');
 });
 
 it('refuses a prepared session when the label keeps its identity hash but its connection tuple differs', function (): void {
@@ -175,6 +212,7 @@ function fakePgsqlServer(bool $superuser): Closure
         if (str_contains($sql, 'has_function_privilege')) {
             return (object) ['allowed' => $superuser];
         }
+
         if (! $superuser) {
             throw new RuntimeException('permission denied for function pg_control_system');
         }
@@ -188,6 +226,6 @@ it('reads a PostgreSQL identity for a role that may execute pg_control_system', 
 });
 
 it('refuses a PostgreSQL identity for a non-superuser role and names the missing privilege', function (): void {
-    expect(fn () => DatabaseServerIdentity::pgsqlIdentity(fakePgsqlServer(false)))
+    expect(fn (): array => DatabaseServerIdentity::pgsqlIdentity(fakePgsqlServer(false)))
         ->toThrow(ImportRefusedException::class, 'pg_control_system()');
 });

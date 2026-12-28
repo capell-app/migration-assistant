@@ -7,6 +7,7 @@ namespace Capell\MigrationAssistant\Console\Commands;
 use Capell\MigrationAssistant\Actions\Imports\ActorCanStartPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\AdvancePageImportToValidationAction;
 use Capell\MigrationAssistant\Actions\Imports\BindMigrationArchiveUploadAction;
+use Capell\MigrationAssistant\Actions\Imports\DescribeImportDestinationAction;
 use Capell\MigrationAssistant\Actions\Imports\DispatchPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\StartPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\StartSiteImportAction;
@@ -22,6 +23,9 @@ use Capell\MigrationAssistant\Services\Import\MediaIngestService;
 use Capell\MigrationAssistant\Services\Import\PackageReader;
 use Capell\MigrationAssistant\Services\Import\PageImportService;
 use Capell\MigrationAssistant\Services\Import\SiteImportService;
+use Capell\MigrationAssistant\Support\ImportActor;
+use Capell\MigrationAssistant\Support\ImportNotes;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Auth;
@@ -29,6 +33,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Override;
 use Symfony\Component\Console\Command\Command as SymfonyCommand;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 
 final class ImportMigrationAssistantPackageCommand extends Command
 {
@@ -96,21 +101,13 @@ final class ImportMigrationAssistantPackageCommand extends Command
             return SymfonyCommand::FAILURE;
         }
 
-        if (! $actor instanceof Authenticatable) {
-            return $this->import($archivePath, $kind);
-        }
-
-        $previous = Auth::guard()->user();
-        Auth::guard()->setUser($actor);
-
         try {
-            return $this->import($archivePath, $kind);
-        } finally {
-            if ($previous instanceof Authenticatable) {
-                Auth::guard()->setUser($previous);
-            } else {
-                Auth::guard()->forgetUser();
-            }
+            return ImportActor::run($actor, fn (): int => $this->import($archivePath, $kind));
+        } catch (AuthorizationException $authorizationException) {
+            // A refusal is an answer, not a fault: it needs its reason and no stack trace.
+            $this->components->error(OutputFormatter::escape($authorizationException->getMessage()));
+
+            return SymfonyCommand::FAILURE;
         }
     }
 
@@ -179,7 +176,7 @@ final class ImportMigrationAssistantPackageCommand extends Command
         $this->writeSessionResult($session);
         $this->writeSkippedExistingPages($startedState);
 
-        return SymfonyCommand::SUCCESS;
+        return $session->status === ImportSessionStatus::Failed ? SymfonyCommand::FAILURE : SymfonyCommand::SUCCESS;
     }
 
     private function actor(): ?Authenticatable
@@ -205,6 +202,8 @@ final class ImportMigrationAssistantPackageCommand extends Command
 
     private function writeSessionResult(ImportSession $session): void
     {
+        // Only a finished import has put its pages somewhere.
+        $destination = $session->status === ImportSessionStatus::Completed ? DescribeImportDestinationAction::run($session) : null;
         $result = [
             'id' => $session->getKey(),
             'uuid' => $session->uuid,
@@ -212,6 +211,9 @@ final class ImportMigrationAssistantPackageCommand extends Command
             'status' => $session->status->value,
             'source' => $session->source_filename,
             'validation' => $session->validation_results,
+            'result' => $session->result_summary,
+            'destination' => $destination?->toArray(),
+            'failure_reason' => $session->failure_reason,
         ];
 
         if ((bool) $this->option('json')) {
@@ -224,11 +226,58 @@ final class ImportMigrationAssistantPackageCommand extends Command
             'session' => $session->uuid,
             'status' => $session->status->value,
         ]));
+
+        if ($destination !== null) {
+            $this->components->info(OutputFormatter::escape($destination->message));
+
+            if ($destination->url !== null) {
+                $this->line('  ' . OutputFormatter::escape(sprintf('%s: %s', $destination->urlLabel ?? '', $destination->url)));
+            }
+        } elseif ($session->status !== ImportSessionStatus::Completed && $session->status !== ImportSessionStatus::Failed) {
+            $this->components->info((string) ($session->targetContextId() === null
+                ? __('migration-assistant::imports.destination.before_live')
+                : __('migration-assistant::imports.destination.before_apart')));
+        }
+
+        // A finished import says what happened; before that, the preview says what will.
+        $notes = $session->result_summary === null
+            ? ($this->validationResults($session)['warnings'] ?? [])
+            : ImportNotes::from($session->result_summary);
+        $problems = $this->validationResults($session)['blocking_errors'] ?? [];
+
+        foreach (is_array($problems) ? array_filter($problems, is_string(...)) : [] as $problem) {
+            $this->components->error(OutputFormatter::escape($problem));
+        }
+
+        foreach (is_array($notes) ? array_filter($notes, is_string(...)) : [] as $note) {
+            $this->components->warn(OutputFormatter::escape($note));
+        }
+
+        if ($session->failure_reason !== null) {
+            $this->components->error(OutputFormatter::escape($session->failure_reason));
+        }
     }
 
     private function writeSkippedExistingPages(PageImportWizardStateData $state): void
     {
-        if ((bool) $this->option('json') || (bool) $this->option('update-existing')) {
+        if ((bool) $this->option('json')) {
+            return;
+        }
+
+        $inDrafts = [];
+
+        foreach ($state->reviewRows as $row) {
+            if (($row['collision_state'] ?? null) === PageReviewRow::COLLISION_URL_WORKSPACE) {
+                $name = $row['title'] ?? $row['primary_url'] ?? $row['uuid'] ?? null;
+                $inDrafts[] = is_string($name) ? Str::limit(strip_tags($name), 80) : '';
+            }
+        }
+
+        if ($inDrafts !== []) {
+            $this->components->warn((string) __('migration-assistant::commands.import.draft_skipped', ['pages' => implode(', ', $inDrafts)]));
+        }
+
+        if ((bool) $this->option('update-existing')) {
             return;
         }
 

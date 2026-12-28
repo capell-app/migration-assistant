@@ -109,6 +109,19 @@ it('shows the download archive action when the source archive exists on disk', f
         ->assertActionVisible('downloadArchive');
 });
 
+it('keeps what an import left out or changed to read later, and shows nothing when all arrived', function (): void {
+    $session = makeImportSession(['status' => ImportSessionStatus::Completed, 'result_summary' => ['pages_created' => 1, 'notes' => ['The comments on About are not in the file.']]]);
+    $heading = __('migration-assistant::imports.result_notes_heading');
+
+    Livewire::test(ViewImportSession::class, ['record' => $session->getRouteKey()])
+        ->assertSee($heading)
+        ->assertSee('The comments on About are not in the file.');
+
+    $session->forceFill(['result_summary' => ['pages_created' => 1, 'notes' => []]])->save();
+
+    Livewire::test(ViewImportSession::class, ['record' => $session->getRouteKey()])->assertDontSee($heading);
+});
+
 it('reloads an in-flight session without dispatching another import', function (ImportSessionStatus $status): void {
     $session = makeImportSession(['status' => $status, 'result_summary' => ['pages_imported' => 2]]);
 

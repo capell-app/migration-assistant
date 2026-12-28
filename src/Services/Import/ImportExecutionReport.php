@@ -22,6 +22,7 @@ final readonly class ImportExecutionReport
      * @param  array<int, int|string>  $createdSiteIds
      * @param  array<int, int|string>  $createdSiteDomainIds
      * @param  array<int, int|string>  $updatedPageIds  Existing pages written to; a rollback must not delete them.
+     * @param  list<string>  $notes  What was left out or changed on the way, for the person who imported.
      */
     public function __construct(
         public int $pagesCreated,
@@ -34,7 +35,14 @@ final readonly class ImportExecutionReport
         public array $createdSiteDomainIds = [],
         public array $structuredErrors = [],
         public array $updatedPageIds = [],
+        public array $notes = [],
     ) {}
+
+    /** A file that was not imported at all. */
+    public static function refused(string $reason): self
+    {
+        return new self(pagesCreated: 0, pagesSkipped: 0, createdPageIds: [], errors: [$reason]);
+    }
 
     public function isSuccess(): bool
     {
@@ -56,6 +64,7 @@ final readonly class ImportExecutionReport
             'updated_page_ids' => $this->updatedPageIds,
             'created_site_ids' => $this->createdSiteIds,
             'created_site_domain_ids' => $this->createdSiteDomainIds,
+            'notes' => $this->notes,
             'errors' => $this->errors,
             'structured_errors' => $this->structuredErrors,
         ];

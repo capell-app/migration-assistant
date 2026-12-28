@@ -390,7 +390,8 @@ it('summarizes validation buckets blockers warnings and media reuse branches', f
     $pageBlockers = array_slice($summary->blockingErrors, 0, 1);
     $relationBlockers = array_slice($summary->blockingErrors, 1);
     $pageWarnings = array_slice($summary->warnings, 0, 1);
-    $relationWarnings = array_slice($summary->warnings, 1);
+    // What the file itself lacks comes after these.
+    $relationWarnings = array_slice($summary->warnings, 1, 1);
 
     expect($pageBuckets)->toBe(['create' => 2, 'update' => 1, 'skip' => 1])
         ->and($pageBlockers)->toBe([

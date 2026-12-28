@@ -34,6 +34,9 @@ final class RollbackProvenance
         'media' => Media::class,
     ];
 
+    /** What a page's place in the tree is written in. Core changes these on every page behind a new, moved or deleted one. */
+    private const array PLACE_COLUMNS = ['_lft', '_rgt', 'depth'];
+
     /**
      * @return array{version: int, report_uuid: string, session_uuid: string, session_user_id: int|null, executed_at: string, entries: list<array{type: string, id: int|string, site_id: int|null, created_at: string, updated_at: string}>}
      */
@@ -234,13 +237,16 @@ final class RollbackProvenance
             return 'provenance_mismatch';
         }
 
-        if ($current['updated_at'] !== ($entry['updated_at'] ?? null)) {
+        // Without this column in the report the server saves such a record on its own, so only its values count.
+        $columns = $entry['columns'] ?? null;
+        if ($current['updated_at'] !== ($entry['updated_at'] ?? null) && (! is_array($columns) || in_array($model->getUpdatedAtColumn(), $columns, true))) {
             return 'edited_after_import';
         }
 
         if (array_key_exists('attributes_hash', $entry)) {
             $hash = $entry['attributes_hash'];
-            if (! is_string($hash) || ! hash_equals($hash, self::attributesHash($model))) {
+            $now = self::attributesHash($model, $entry['columns'] ?? null);
+            if (! is_string($hash) || $now === null || ! hash_equals($hash, $now)) {
                 return 'edited_after_import';
             }
         }
@@ -248,13 +254,103 @@ final class RollbackProvenance
         return null;
     }
 
+    /**
+     * The columns a report compares. Left out are a page's place, because other pages change it, the smaller copies of a
+     * picture and the visits to an address, because the server writes them, and a column that an update adds later,
+     * because the report does not name it.
+     *
+     * @return non-empty-list<string>
+     */
+    public static function comparedColumns(Model $model): array
+    {
+        $columns = array_keys($model->getAttributes());
+        $columns = array_values(array_diff($columns, match (true) {
+            $model instanceof Page => self::PLACE_COLUMNS,
+            $model instanceof Media => ['generated_conversions', 'responsive_images', 'updated_at'],
+            in_array('last_hit_at', $columns, true) => ['hit_count', 'last_hit_at', 'updated_at'],
+            default => [],
+        }));
+        throw_if($columns === [], LogicException::class, 'Rollback provenance requires a stored model.');
+
+        return $columns;
+    }
+
+    /** The record as the import left it, over these columns. A report from before it named them covers every column. */
+    public static function afterHash(Model $model, mixed $columns): ?string
+    {
+        $attributes = self::recorded($model->getAttributes(), $columns);
+
+        return $attributes === null ? null : hash('sha256', json_encode($attributes, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * A page's place in the tree as it is now.
+     *
+     * @return array<string, mixed>
+     */
+    public static function place(Page $page): array
+    {
+        return array_intersect_key($page->getAttributes(), array_flip(self::PLACE_COLUMNS));
+    }
+
+    /**
+     * The stored values of a record without a page's place in the tree, which other pages change.
+     *
+     * @return array<string, mixed>
+     */
+    public static function withoutPlace(Model $model): array
+    {
+        return $model instanceof Page ? array_diff_key($model->getAttributes(), array_flip(self::PLACE_COLUMNS)) : $model->getAttributes();
+    }
+
     /** A keyed fingerprint avoids disclosing the target's attributes in readable provenance. */
-    public static function attributesHash(Model $model): string
+    public static function attributesHash(Model $model, mixed $columns): ?string
     {
         $attributes = $model->getRawOriginal();
         throw_unless(is_array($attributes), LogicException::class, 'Rollback attributes must be an array.');
+        $attributes = self::recorded($attributes, $columns);
 
-        return self::sign(['attributes' => $attributes]);
+        return $attributes === null ? null : self::sign(['attributes' => $attributes]);
+    }
+
+    /** @return list<class-string<Model>> the kinds of record an undo can remove or put back, as far as they are installed */
+    public static function targetClasses(): array
+    {
+        return array_values(array_unique(self::targets()));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $entry
+     * @return class-string<Model>|null
+     */
+    public static function classOfEntry(array $entry): ?string
+    {
+        $mapping = $entry['mapping'] ?? null;
+        $class = is_array($mapping) ? ($mapping['target_class'] ?? null) : (self::targets()[is_string($entry['type'] ?? null) ? $entry['type'] : ''] ?? null);
+
+        return is_string($class) && is_subclass_of($class, Model::class) ? $class : null;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $attributes
+     * @return array<array-key, mixed>|null null when a recorded column is gone, so the record is no longer the one imported
+     */
+    private static function recorded(array $attributes, mixed $columns): ?array
+    {
+        if ($columns === null) {
+            return $attributes;
+        }
+
+        $recorded = [];
+        foreach (is_array($columns) ? $columns : [null] as $column) {
+            if (! is_string($column) || ! array_key_exists($column, $attributes)) {
+                return null;
+            }
+
+            $recorded[$column] = $attributes[$column];
+        }
+
+        return $recorded;
     }
 
     /**

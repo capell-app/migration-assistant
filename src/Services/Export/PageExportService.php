@@ -38,7 +38,7 @@ final readonly class PageExportService
             $resolvedPageIds = $this->contextResolver->resolvePageIds($pageIds, $options->sourceWorkspace);
 
             /** @var Collection<int, Page> $pages */
-            $pages = Page::query()->with(['site', 'pageUrls'])->whereIn('id', $resolvedPageIds)->get();
+            $pages = Page::query()->with(['site', 'pageUrls', 'parent.pageUrls'])->whereIn('id', $resolvedPageIds)->get();
 
             /** @var Collection<int, Site> $sites */
             $sites = new Collection;
@@ -56,7 +56,7 @@ final readonly class PageExportService
             /** @var Collection<int, Site> $sites */
             $sites = Site::query()->whereIn('id', $siteIds)->get();
             /** @var Collection<int, Page> $pages */
-            $pages = Page::query()->with(['site', 'pageUrls'])->whereIn('site_id', $siteIds)->get();
+            $pages = Page::query()->with(['site', 'pageUrls', 'parent.pageUrls'])->whereIn('site_id', $siteIds)->get();
 
             return $this->write($pages, $sites, $options, PackageType::SiteExport, prefix: 'sites');
         }, $options);
@@ -86,9 +86,10 @@ final readonly class PageExportService
             relationCounts: $graph->sharedRelationCounts(),
             note: $options->note,
             sourceWorkspaceId: $options->sourceWorkspace,
+            includesTranslations: $options->includeTranslations,
         );
 
-        $payload = $this->serializer->serialize($graph);
+        $payload = $this->serializer->serialize($graph, $options->includeTranslations);
 
         $media = [];
         foreach ($graph->media as $ref => $descriptor) {
@@ -96,6 +97,10 @@ final readonly class PageExportService
                 'path' => $descriptor['path'],
                 'checksum' => $descriptor['checksum'],
             ];
+        }
+
+        foreach ($graph->uploads as $path => $descriptor) {
+            $media['upload:' . $path] = ['path' => $descriptor['path'], 'checksum' => $descriptor['checksum']];
         }
 
         $destination = $this->destinationPath($prefix);

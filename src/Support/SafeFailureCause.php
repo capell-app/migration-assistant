@@ -20,7 +20,8 @@ use Throwable;
  */
 final class SafeFailureCause
 {
-    private const int MAX_LENGTH = 300;
+    /** Room for a refusal that names every table an import needs a right on. */
+    private const int MAX_LENGTH = 1500;
 
     public static function describe(Throwable $exception): string
     {
