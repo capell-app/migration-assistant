@@ -115,6 +115,48 @@ it('executes import handoffs only after the enclosing transaction commits', func
     }
 })->with(['initial', 'retry', 'reclaim'])->with([true, false]);
 
+it('ends an import that is cut off again and again at the same place, and goes on with one that gets further', function (): void {
+    // Bug caught: an import that takes longer than the server allows started again every half hour without end.
+    Queue::fake();
+    $session = ImportSession::query()->create([
+        'uuid' => (string) Str::uuid(), 'user_id' => User::factory()->create()->getKey(),
+        'kind' => ImportSessionKind::PageImport, 'status' => ImportSessionStatus::Running, 'source_environment' => 'handoff-test',
+    ]);
+    $cutOff = function (array $changes = []) use ($session): ImportSessionStatus {
+        $session->forceFill(['status' => ImportSessionStatus::Running, 'updated_at' => now()->subMinutes(31), ...$changes])->saveQuietly();
+        ReclaimStaleImportSessionsAction::run(30, 10);
+
+        return $session->refresh()->status;
+    };
+
+    expect($cutOff())->toBe(ImportSessionStatus::Queued)
+        ->and($cutOff())->toBe(ImportSessionStatus::Queued)
+        // It got further in between, so the count begins again.
+        ->and($cutOff(['result_summary' => ['done' => 100]]))->toBe(ImportSessionStatus::Queued)
+        // Waiting for a worker is not being cut off.
+        ->and($cutOff(['status' => ImportSessionStatus::Queued]))->toBe(ImportSessionStatus::Queued)
+        ->and($cutOff())->toBe(ImportSessionStatus::Queued)
+        ->and($cutOff())->toBe(ImportSessionStatus::Failed)
+        ->and($session->failure_reason)->toBe(__('migration-assistant::imports.cut_off', ['times' => 3]));
+    Queue::assertPushed(ExecuteImportPlanJob::class, 5);
+});
+
+it('starts the other imports again when one cannot be read', function (): void {
+    Queue::fake();
+    [$broken, $fine] = [0, 1];
+    $sessions = array_map(static function () {
+        $session = ImportSession::query()->create(['uuid' => (string) Str::uuid(), 'user_id' => User::factory()->create()->getKey(), 'kind' => ImportSessionKind::PageImport, 'status' => ImportSessionStatus::Running, 'source_environment' => 'handoff-test', 'result_summary' => ['done' => 1]]);
+        $session->forceFill(['updated_at' => now()->subMinutes(31)])->saveQuietly();
+
+        return $session;
+    }, [$broken, $fine]);
+    ImportSession::query()->whereKey($sessions[$broken]->id)->toBase()->update(['result_summary' => 'not readable any more']);
+
+    ReclaimStaleImportSessionsAction::run(30, 10);
+
+    expect($sessions[$fine]->refresh()->status)->toBe(ImportSessionStatus::Queued);
+});
+
 it('expires overlap locks before stale import recovery can redispatch an interrupted worker', function (): void {
     $job = new ExecuteImportPlanJob(42);
     $middleware = $job->middleware()[0];
@@ -222,16 +264,25 @@ it('lets only one recovery runner claim the same stale queued import snapshot', 
     Bus::assertDispatchedTimes(ExecuteImportPlanJob::class, 1);
 });
 
-it('dispatches on the configured migration-assistant queue', function (): void {
+it('hands an import to the worker that a plain queue:work starts', function (): void {
+    // Bug caught: imports waited in a queue of their own that no worker of our guides reads, so none ever ran.
     Queue::fake();
 
     dispatch(new ExecuteImportPlanJob(42));
 
-    $queueName = config('migration-assistant.queue.name');
-    Queue::assertPushedOn(
-        is_string($queueName) ? $queueName : 'migration-assistant',
+    Queue::assertPushed(
         ExecuteImportPlanJob::class,
+        static fn (ExecuteImportPlanJob $job, ?string $queue): bool => in_array($queue, [null, 'default'], true),
     );
+});
+
+it('uses the queue somebody set for imports', function (): void {
+    config()->set('migration-assistant.queue.name', 'imports');
+    Queue::fake();
+
+    dispatch(new ExecuteImportPlanJob(42));
+
+    Queue::assertPushedOn('imports', ExecuteImportPlanJob::class);
 });
 
 it('allows queued import execution to retry with backoff', function (): void {
@@ -595,7 +646,7 @@ it('retains partial import recovery data and records every created model', funct
     Queue::fake();
 
     expect(fn (): ImportSession => RetryImportSessionAction::run($session))
-        ->toThrow(RuntimeException::class, 'Created content must be rolled back before this import session can be retried.');
+        ->toThrow(RuntimeException::class, (string) __('migration-assistant::imports.refused.roll_back_first'));
     Queue::assertNothingPushed();
 
     Permission::findOrCreate(MigrationAssistantPermission::ImportSessionRollback->value);
@@ -659,7 +710,7 @@ it('blocks archive replay when created result identifiers have no matching rollb
 
     expect(RetryImportSessionAction::canRetry($session))->toBeFalse();
     expect(fn (): ImportSession => RetryImportSessionAction::run($session))
-        ->toThrow(RuntimeException::class, 'Created content must be rolled back before this import session can be retried.');
+        ->toThrow(RuntimeException::class, (string) __('migration-assistant::imports.refused.roll_back_first'));
     expect($session->refresh()->status)->toBe(ImportSessionStatus::Failed)
         ->and(Storage::disk('local')->exists($path))->toBeTrue();
     Queue::assertNothingPushed();

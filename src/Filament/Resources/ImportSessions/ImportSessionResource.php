@@ -20,6 +20,7 @@ use Filament\Pages\Enums\SubNavigationPosition;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Route;
 use Override;
 
@@ -55,6 +56,24 @@ class ImportSessionResource extends Resource
     public static function form(Schema $schema): Schema
     {
         return $schema;
+    }
+
+    #[Override]
+    public static function getRecordTitle(?Model $record): ?string
+    {
+        return $record instanceof ImportSession ? self::titleOf($record) : null;
+    }
+
+    /** "Import of pages.zip": what a person can recognise, never the reference number. */
+    public static function titleOf(ImportSession $record): string
+    {
+        foreach ([$record->source_filename, $record->source_environment, $record->target_label] as $name) {
+            if (is_string($name) && trim($name) !== '') {
+                return (string) __('migration-assistant::rollback.title', ['name' => $name]);
+            }
+        }
+
+        return (string) __('capell-admin::exchanger.import_session');
     }
 
     #[Override]

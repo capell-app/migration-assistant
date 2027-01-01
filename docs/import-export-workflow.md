@@ -4,7 +4,7 @@ This focused guide extends [Overview](overview.md) for the Migration Assistant p
 
 ## Purpose
 
-Migration Assistant separates export, package validation, flat-file source reading, field mapping, preview, dependency graph review, relation resolution, import execution, and rollback reporting.
+Migration Assistant separates export, package validation, flat-file source reading, field mapping, preview, dependency graph review, import execution, and rollback reporting.
 
 ## Export Workflow
 
@@ -20,7 +20,7 @@ The admin wizard accepts Capell ZIP packages. CSV/XML reading, field mapping and
 1. In an integration, read CSV, XML or a source registered by another package; in the wizard, upload a Capell package.
 2. Integrations can map source fields with `FieldMapper`; the wizard reviews the page descriptors already in its archive.
 3. Preview creates, skips, warnings, and blocking errors before execution.
-4. Review page collisions, dependency graph data, media ingest expectations, and relation resolution rows.
+4. Review page collisions, dependency graph data, and media ingest expectations.
 5. Execute the import plan on the configured queue.
 6. Review `ImportCompleted` or `ImportFailed` output.
 7. Review the rollback report for created model class/id pairs, imported URL/media counts, source filename/checksum, executing user/time, and manual rollback instructions.
@@ -89,5 +89,5 @@ Source packages register an implementation of `ImportSourceReader`. A reader pro
 ## Pitfalls
 
 - Configure disk and queue settings before large imports.
-- Review preview and relation resolution before executing an import plan.
+- Review the preview before executing an import plan.
 - Check package size limits before accepting client archives. The text of one language of a page may be 1,000,000 characters long; `migration-assistant.limits.max_page_text_characters` changes that. Longer text is left out and named.

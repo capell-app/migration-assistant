@@ -60,6 +60,8 @@ final class DescribeImportResultAction
             $counts['sites'] > 0 ? trans_choice('migration-assistant::imports.history.result.sites', $counts['sites'], ['count' => $counts['sites']]) : null,
             $counts['domains'] > 0 ? trans_choice('migration-assistant::imports.history.result.domains', $counts['domains'], ['count' => $counts['domains']]) : null,
             $counts['links'] > 0 ? trans_choice('migration-assistant::imports.history.result.links', $counts['links'], ['count' => $counts['links']]) : null,
+            $counts['translations'] > 0 ? trans_choice('migration-assistant::imports.history.result.translations', $counts['translations'], ['count' => $counts['translations']]) : null,
+            $counts['records'] > 0 ? trans_choice('migration-assistant::imports.history.result.records', $counts['records'], ['count' => $counts['records']]) : null,
         ]);
 
         return $parts === []
@@ -69,18 +71,42 @@ final class DescribeImportResultAction
 
     /**
      * @param  array<array-key, mixed>  $summary
-     * @return array{pages: int, updated: int, media: int, sites: int, domains: int, links: int}
+     * @return array{pages: int, updated: int, media: int, sites: int, domains: int, links: int, translations: int, records: int}
      */
     private static function counts(array $summary): array
     {
+        // An import from a database or from files counts each kind of record on its own, under `entities`.
+        $entities = is_array($summary['entities'] ?? null) ? $summary['entities'] : [];
+
         return [
-            'pages' => self::count($summary, 'pages_imported', 'pages_created'),
-            'updated' => self::count($summary, 'pages_updated'),
-            'media' => self::count($summary, 'media_ingested', 'media_reassigned'),
+            'pages' => self::count($summary, 'pages_imported', 'pages_created') + self::written($entities, ['pages', 'posts'], ['created']),
+            'updated' => self::count($summary, 'pages_updated') + self::written($entities, ['pages', 'posts'], ['updated']),
+            'media' => self::count($summary, 'media_ingested', 'media_reassigned') + self::written($entities, ['media'], ['created', 'updated']),
             'sites' => self::listCount($summary, 'created_site_ids'),
             'domains' => self::listCount($summary, 'created_site_domain_ids'),
             'links' => self::count($summary, 'relations_resolved'),
+            'translations' => self::written($entities, ['translations'], ['created', 'updated']),
+            // An address belongs to its page, so it is not named on its own.
+            'records' => self::written($entities, array_values(array_diff(array_keys($entities), ['pages', 'posts', 'media', 'translations', 'urls'])), ['created', 'updated']),
         ];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $entities
+     * @param  list<int|string>  $kinds
+     * @param  list<string>  $outcomes
+     */
+    private static function written(array $entities, array $kinds, array $outcomes): int
+    {
+        $written = 0;
+
+        foreach ($kinds as $kind) {
+            foreach ($outcomes as $outcome) {
+                $written += is_array($entities[$kind] ?? null) ? self::count($entities[$kind], $outcome) : 0;
+            }
+        }
+
+        return $written;
     }
 
     /** @param  array<array-key, mixed>  $summary */

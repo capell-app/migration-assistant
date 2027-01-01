@@ -40,6 +40,7 @@ final class PageBelongings
         'polls' => ['table' => 'capell_polls', 'id' => 'pageable_id', 'type' => 'pageable_type'],
         'products' => ['table' => 'shop_product_pages', 'id' => 'page_id', 'type' => null],
         'properties' => ['table' => 'page_property_values', 'id' => 'page_id', 'type' => null],
+        'waiting_changes' => ['table' => 'page_drafts', 'id' => 'record_id', 'type' => 'record_type'],
         'sections' => ['table' => 'widget_assets', 'id' => 'pageable_id', 'type' => 'pageable_type'],
     ];
 
@@ -60,7 +61,9 @@ final class PageBelongings
         'capell_ai_provenance' => 'history',
         'capell_public_render_contract_events' => 'measurement',
         'content_graph_edges' => 'worked out again when the page is saved',
+        'editor_scratch_drafts' => 'what one person typed and has not saved',
         'extension_cookbook_entries' => 'an example record that points at a page',
+        'frontend_authoring_field_revisions' => 'versions stay with the page they belong to',
         'html_cache_model_withdrawals' => 'cache',
         'legal_acceptances' => 'who accepted what, on the other site',
         'page_revisions' => 'versions stay with the page they belong to',
@@ -68,6 +71,7 @@ final class PageBelongings
         'page_seo_snapshots' => 'measurement',
         'page_speed_audit_results' => 'measurement',
         'page_workflow_states' => 'a review on the other site',
+        'privacy_retention_rules' => 'a rule for a kind of record',
         'public_widget_snapshots' => 'cache',
         'publishing_approval_requests' => 'a review on the other site',
         'publishing_revisions' => 'versions stay with the page they belong to',

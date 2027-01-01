@@ -9,6 +9,8 @@ return [
     'prune' => 'Bereinigen',
     'eligible' => 'Berechtigte Sitzung: :id',
     'failed' => 'Sitzung :id konnte nicht verarbeitet werden; die Nachweise wurden beibehalten. Prüfen Sie das Anwendungsprotokoll, bevor Sie es erneut versuchen.',
-    'hold' => 'Rechtliche Sperre setzen',
-    'release' => 'Rechtliche Sperre aufheben',
+    'hold' => 'Protokolle aufbewahren',
+    'hold_about' => 'Alte Importprotokolle und hochgeladene Dateien können gelöscht werden, um Platz zu sparen. Die dieses Imports bleiben erhalten, bis Sie das beenden.',
+    'release' => 'Nicht mehr aufbewahren',
+    'release_about' => 'Protokolle und Datei dieses Imports können wieder gelöscht werden, sobald sie alt sind.',
 ];

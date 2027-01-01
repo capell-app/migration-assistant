@@ -31,7 +31,6 @@ it('renders the package-owned view with the complete progress rail', function ()
     expect($labels)->toBe([
         __('migration-assistant::imports.journey.source'),
         __('migration-assistant::imports.journey.review'),
-        __('migration-assistant::imports.journey.resolve'),
         __('migration-assistant::imports.journey.validate'),
         __('migration-assistant::imports.journey.import'),
         __('migration-assistant::imports.journey.result'),
@@ -52,7 +51,6 @@ it('discloses review blockers, technical matches, the write boundary, and report
             'collision_state' => 'url_conflict_live',
         ]])
         ->set('resolveRows', [['ref' => 'layout:1']])
-        ->set('relationDecisions', [])
         ->assertSee(__('migration-assistant::imports.journey.review_blocking_heading'))
         ->assertSee(__('migration-assistant::imports.journey.technical_details'));
 

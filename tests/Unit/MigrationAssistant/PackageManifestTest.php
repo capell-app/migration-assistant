@@ -106,7 +106,6 @@ it('declares migration assistant install surfaces and contribution traceability'
     $permissions = [
         'page.export',
         'page.import',
-        'page.import.update-shared-relations',
         'page.import.publish-live',
         'import-session.view',
         'import-session.cancel',

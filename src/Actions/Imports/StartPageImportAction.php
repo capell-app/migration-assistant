@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions\Imports;
 
+use Capell\Core\Exceptions\RefusedWithReasonException;
 use Capell\MigrationAssistant\Actions\BuildPageReviewRowsAction;
 use Capell\MigrationAssistant\Actions\BuildRelationResolveRowsAction;
 use Capell\MigrationAssistant\Contracts\PageImportTargetResolver;
@@ -16,6 +17,7 @@ use Capell\MigrationAssistant\Enums\PackageType;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Import\ManifestValidator;
 use Capell\MigrationAssistant\Services\Import\PackageReader;
+use Capell\MigrationAssistant\Services\Import\PackageReadResult;
 use Capell\MigrationAssistant\Services\Import\ResolutionMapBuilder;
 use Capell\MigrationAssistant\Services\Import\Resolvers\RelationMatchResolverRegistry;
 use Illuminate\Support\Facades\Storage;
@@ -46,18 +48,18 @@ final class StartPageImportAction
         $archiveDiskPath = (string) $upload['path'];
 
         try {
-            $package = (new PackageReader)->read(Storage::disk($this->diskName())->path($archiveDiskPath));
+            $package = $this->readPackage(Storage::disk($this->diskName())->path($archiveDiskPath));
 
             $validation = (new ManifestValidator)->validate($package->manifest);
             if (! $validation->isValid()) {
-                throw new RuntimeException(implode(' / ', $validation->errors));
+                throw new RefusedWithReasonException((string) __('migration-assistant::imports.refused.file_not_valid', ['errors' => implode(' / ', $validation->errors)]));
             }
 
             $this->assertPackageTypeMatchesImportKind($package->manifest, $kind);
 
-            $resolutionMap = (new ResolutionMapBuilder(
+            $resolutionMap = new ResolutionMapBuilder(
                 resolve(RelationMatchResolverRegistry::class),
-            ))->build($package->payload);
+            )->build($package->payload);
 
             $reviewRows = resolve(BuildPageReviewRowsAction::class)->run($package, $resolutionMap);
             $resolveRows = BuildRelationResolveRowsAction::run($resolutionMap);
@@ -96,11 +98,6 @@ final class StartPageImportAction
                     static fn (RelationResolveRow $row): array => $row->toArray(),
                     $resolveRows,
                 )),
-                relationDecisions: $this->relationDecisionsFromResolveRows($resolveRows),
-                notice: $resolutionMap->hasUnresolved()
-                ? PageImportWizardStateData::NOTICE_UNRESOLVED_REFERENCES
-                : null,
-                noticeCount: $resolutionMap->hasUnresolved() ? count($resolutionMap->unresolved) : null,
             );
         } catch (Throwable $throwable) {
             Storage::disk($this->diskName())->delete($archiveDiskPath);
@@ -146,6 +143,18 @@ final class StartPageImportAction
         );
     }
 
+    /** Whatever is wrong with the file, the person can only make a new one, so the detail goes to the log. */
+    private function readPackage(string $path): PackageReadResult
+    {
+        try {
+            return (new PackageReader)->read($path);
+        } catch (RuntimeException $runtimeException) {
+            report($runtimeException);
+
+            throw new RefusedWithReasonException((string) __('migration-assistant::imports.refused.file_not_readable'), $runtimeException->getCode(), previous: $runtimeException);
+        }
+    }
+
     /**
      * @param  array<string, mixed>  $manifest
      */
@@ -158,7 +167,7 @@ final class StartPageImportAction
             return;
         }
 
-        throw new RuntimeException((string) __('migration-assistant::imports.expected_package_type', [
+        throw new RefusedWithReasonException((string) __('migration-assistant::imports.expected_package_type', [
             'actual' => is_string($actualPackageType) ? $actualPackageType : 'unknown',
             'expected' => $expectedPackageType->value,
             'kind' => $kind->value,
@@ -183,24 +192,6 @@ final class StartPageImportAction
 
         foreach ($reviewRows as $row) {
             $decisions[$row->uuid] = ['action' => $row->suggestedAction];
-        }
-
-        return $decisions;
-    }
-
-    /**
-     * @param  list<RelationResolveRow>  $resolveRows
-     * @return array<string, array{action: string, target_id?: int|string|null}>
-     */
-    private function relationDecisionsFromResolveRows(array $resolveRows): array
-    {
-        $decisions = [];
-
-        foreach ($resolveRows as $row) {
-            $decisions[$row->ref] = [
-                'action' => $row->suggestedAction,
-                'target_id' => $row->topMatch['local_id'] ?? null,
-            ];
         }
 
         return $decisions;

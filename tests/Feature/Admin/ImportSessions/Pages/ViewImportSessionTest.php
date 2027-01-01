@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Models\Page;
 use Capell\MigrationAssistant\Actions\CancelImportSessionAction;
 use Capell\MigrationAssistant\Actions\CreateImportRollbackReportAction;
+use Capell\MigrationAssistant\Actions\ExecuteImportRollbackAction;
 use Capell\MigrationAssistant\Actions\InstallMigrationAssistantPermissionsAction;
 use Capell\MigrationAssistant\Actions\PrepareMigrationScreenshotDetailAction;
 use Capell\MigrationAssistant\Actions\RetryImportSessionAction;
@@ -13,6 +15,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\Pages\ViewImportSession;
 use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
+use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
 use Capell\MigrationAssistant\Support\RollbackProvenance;
@@ -28,7 +31,8 @@ use Spatie\Permission\PermissionRegistrar;
 
 uses(CreatesAdminUser::class)->group('import-session-resource');
 
-it('prepares visible validation relation and signed rollback screenshot sections', function (): void {
+// Outcome: the screenshot fixture shows a reader the validation report and why two pages were skipped
+it('prepares visible validation and signed rollback screenshot sections', function (): void {
     $previousPath = getenv('CAPELL_SCREENSHOT_APP_PATH');
     putenv('CAPELL_SCREENSHOT_FIXTURE=record-state');
     putenv('CAPELL_SCREENSHOT_APP_PATH=' . base_path());
@@ -37,11 +41,8 @@ it('prepares visible validation relation and signed rollback screenshot sections
         Livewire::test(ViewImportSession::class, ['record' => $session->getRouteKey()])
             ->assertSee('Validation report')
             ->assertSee('Two existing pages were deliberately skipped.')
-            ->assertSee('Relation decisions')
-            ->assertSee('Keep the existing homepage relation.')
             ->assertSee('Signed rollback reports');
-        expect($session->validation_results)->not->toBe($session->relation_decisions)
-            ->and($session->rollbackReports()->count())->toBe(1);
+        expect($session->rollbackReports()->count())->toBe(1);
     } finally {
         putenv('CAPELL_SCREENSHOT_FIXTURE');
         putenv($previousPath === false ? 'CAPELL_SCREENSHOT_APP_PATH' : 'CAPELL_SCREENSHOT_APP_PATH=' . $previousPath);
@@ -98,6 +99,185 @@ function migrationAssistantArchiveDisk(): string
 
     return is_string($diskName) ? $diskName : 'local';
 }
+
+/**
+ * The signed report of an import that made these pages, for somebody who may undo it.
+ *
+ * @param  list<Page>  $pages
+ */
+function makeUndoableImport(array $pages, ImportSessionStatus $status = ImportSessionStatus::Completed): ImportRollbackReport
+{
+    $admin = auth()->user();
+    if (! $admin instanceof User) {
+        throw new UnexpectedValueException('Expected an admin fixture.');
+    }
+
+    $admin->givePermissionTo(InstallMigrationAssistantPermissionsAction::PERMISSION_IMPORT_SESSION_ROLLBACK);
+
+    return CreateImportRollbackReportAction::run(
+        makeImportSession(['status' => $status, 'executed_at' => now()]),
+        new ImportExecutionReport(
+            pagesCreated: count($pages),
+            pagesSkipped: 0,
+            createdPageIds: array_map(static fn (Page $page): int => $page->id, $pages),
+            errors: [],
+        ),
+    );
+}
+
+function viewedImport(ImportRollbackReport $report): string
+{
+    $key = $report->importSession?->getRouteKey();
+
+    return is_string($key) || is_int($key) ? (string) $key : throw new UnexpectedValueException('Expected an import to view.');
+}
+
+it('undoes an import from its own screen, and offers it no longer afterwards', function (ImportSessionStatus $status): void {
+    $page = Page::factory()->create(['name' => 'Opening hours']);
+    $before = Page::factory()->create();
+    $report = makeUndoableImport([$page], $status);
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->assertActionVisible('undoImport')
+        ->mountAction('undoImport')
+        ->assertMountedActionModalSee('Opening hours')
+        ->callMountedAction()
+        ->assertHasNoActionErrors()
+        ->assertNotified(__('migration-assistant::rollback.undo_done'))
+        ->assertActionHidden('undoImport');
+
+    expect(Page::onlyTrashed()->whereKey($page->getKey())->exists())->toBeTrue()
+        ->and(Page::query()->whereKey($before->getKey())->exists())->toBeTrue();
+})->with(['finished' => ImportSessionStatus::Completed, 'stopped half way' => ImportSessionStatus::Failed]);
+
+it('changes nothing when somebody only opens the undo window', function (): void {
+    $page = Page::factory()->create();
+    $report = makeUndoableImport([$page]);
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->mountAction('undoImport')
+        ->assertActionMounted('undoImport');
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
+});
+
+it('names a page that somebody edited since the import, and leaves it when the rest goes', function (): void {
+    $untouched = Page::factory()->create();
+    $edited = Page::factory()->create(['name' => 'Opening <b>hours</b>']);
+    $report = makeUndoableImport([$untouched, $edited]);
+    $edited->forceFill(['updated_at' => now()->addSecond()])->saveQuietly();
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->mountAction('undoImport')
+        ->assertMountedActionModalSee('Opening <b>hours</b>')
+        ->callMountedAction()
+        ->assertNotified(__('migration-assistant::rollback.undo_partly'));
+
+    expect(Page::onlyTrashed()->whereKey($untouched->getKey())->exists())->toBeTrue()
+        ->and(Page::query()->whereKey($edited->getKey())->exists())->toBeTrue();
+});
+
+it('shows what was undone and offers no undo for a page that somebody edited', function (): void {
+    $gone = Page::factory()->create();
+    $edited = Page::factory()->create();
+    $report = makeUndoableImport([$gone, $edited]);
+    $edited->forceFill(['updated_at' => now()->addSecond()])->saveQuietly();
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])->mountAction('undoImport')->callMountedAction();
+
+    // What is left was changed by somebody, so there is nothing to offer again; the page says what happened.
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->assertActionHidden('undoImport')
+        ->assertActionHidden('undoRest')
+        ->assertSee(__('migration-assistant::rollback.status_partly'));
+
+    expect(ExecuteImportRollbackAction::run($report->refresh(), actor: auth()->user(), dryRun: true)->pagesKept)->toBe(1)
+        ->and(Page::onlyTrashed()->whereKey($gone->getKey())->exists())->toBeTrue()
+        ->and(Page::query()->whereKey($edited->getKey())->exists())->toBeTrue();
+});
+
+it('leaves a page that somebody edits while the undo window is open', function (): void {
+    $page = Page::factory()->create();
+    $other = Page::factory()->create();
+    $window = Livewire::test(ViewImportSession::class, ['record' => viewedImport(makeUndoableImport([$page, $other]))])->mountAction('undoImport');
+    $page->forceFill(['updated_at' => now()->addSecond()])->saveQuietly();
+
+    $window->callMountedAction();
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue()
+        ->and(Page::onlyTrashed()->whereKey($other->getKey())->exists())->toBeTrue();
+});
+
+it('changes nothing at a second yes, and says so', function (): void {
+    $page = Page::factory()->create();
+    $report = makeUndoableImport([$page]);
+    $first = Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])->mountAction('undoImport');
+    $second = Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])->mountAction('undoImport');
+
+    $first->callMountedAction();
+    // Somebody wants the page after all.
+    Page::onlyTrashed()->whereKey($page->getKey())->firstOrFail()->restore();
+    $second->callMountedAction()->assertNotified(__('migration-assistant::rollback.undo_nothing'));
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
+});
+
+it('asks nothing when no part of the import can be undone', function (): void {
+    $page = Page::factory()->create();
+    $report = makeUndoableImport([$page]);
+    $page->forceFill(['updated_at' => now()->addSecond()])->saveQuietly();
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->mountAction('undoImport')
+        ->assertActionNotMounted('undoImport')
+        ->assertNotified(__('migration-assistant::rollback.undo_nothing'));
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
+});
+
+it('changes nothing for somebody who may no longer delete the pages of the import', function (): void {
+    $pages = Page::factory()->count(2)->create()->all();
+    $window = Livewire::test(ViewImportSession::class, ['record' => viewedImport(makeUndoableImport(array_values($pages)))])->mountAction('undoImport');
+    // They still hold the right to undo an import, but no longer look after every site.
+    $admin = auth()->user();
+    if (! $admin instanceof User) {
+        throw new UnexpectedValueException('Expected an admin fixture.');
+    }
+
+    $admin->removeRole('super_admin');
+
+    // The screen is for people who look after every site, so the yes is turned away.
+    $window->callMountedAction()->assertForbidden();
+
+    expect(Page::query()->whereKey(array_column($pages, 'id'))->count())->toBe(2);
+});
+
+it('offers no undo without the right to roll back', function (): void {
+    $report = makeUndoableImport([Page::factory()->create()]);
+    $admin = auth()->user();
+    if (! $admin instanceof User) {
+        throw new UnexpectedValueException('Expected an admin fixture.');
+    }
+
+    $admin->revokePermissionTo(InstallMigrationAssistantPermissionsAction::PERMISSION_IMPORT_SESSION_ROLLBACK);
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->assertActionHidden('undoImport');
+});
+
+it('offers no undo while an import can still add to its report', function (ImportSessionStatus $status): void {
+    $report = makeUndoableImport([Page::factory()->create()], $status);
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->assertActionHidden('undoImport');
+})->with([ImportSessionStatus::Queued, ImportSessionStatus::Running]);
+
+it('leaves an import with restricted database accounts to the command', function (): void {
+    $report = makeUndoableImport([Page::factory()->create()]);
+    $report->forceFill(['provenance' => [...($report->provenance ?? []), 'write_plan' => []]])->saveQuietly();
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->assertActionHidden('undoImport');
+});
 
 it('shows the download archive action when the source archive exists on disk', function (): void {
     $session = makeImportSession();
@@ -302,4 +482,19 @@ it('denies legal hold changes for non-global actors', function (): void {
     expect(fn (): mixed => SetImportLegalHoldAction::run($session, true))
         ->toThrow(AuthorizationException::class);
     expect($session->refresh()->legal_hold)->toBeFalse();
+});
+
+it('says in words that a very large import cannot be undone here, and changes nothing', function (): void {
+    $page = Page::factory()->create();
+    $report = makeUndoableImport([$page]);
+    $provenance = $report->provenance ?? [];
+    $entries = is_array($provenance['entries'] ?? null) ? array_values($provenance['entries']) : [];
+    $report->forceFill(['provenance' => [...$provenance, 'entries' => array_fill(0, ViewImportSession::RECORDS_UNDONE_HERE + 1, $entries[0] ?? null)]])->saveQuietly();
+
+    Livewire::test(ViewImportSession::class, ['record' => viewedImport($report)])
+        ->mountAction('undoImport')
+        ->assertActionNotMounted('undoImport')
+        ->assertNotified(__('migration-assistant::rollback.undo_nothing'));
+
+    expect(Page::query()->whereKey($page->getKey())->exists())->toBeTrue();
 });

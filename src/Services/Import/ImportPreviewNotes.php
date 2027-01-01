@@ -44,7 +44,7 @@ final readonly class ImportPreviewNotes
         $notes = new ImportNotes;
         $reader = ImportedPageReader::for($package, $map, $notes);
         $createsSites = $this->createsSites($package);
-        $blocking = $createsSites ? $this->siteProblems($package, $map, $notes, $reader) : [];
+        $blocking = [...$this->missingHere($package, $map, $reader), ...($createsSites ? $this->siteProblems($package, $map, $notes, $reader) : [])];
         $blocking[] = $reader->repeatedPageNumber();
 
         foreach ($package->payload as $path => $contents) {
@@ -85,7 +85,7 @@ final readonly class ImportPreviewNotes
             }
         }
 
-        return ['warnings' => [...$this->missingHere($package, $map, $reader), ...$notes->messages()], 'blocking' => array_values(array_unique(array_filter($blocking, is_string(...))))];
+        return ['warnings' => $notes->messages(), 'blocking' => array_values(array_unique(array_filter($blocking, is_string(...))))];
     }
 
     /** @param  array<string, mixed>  $descriptor */

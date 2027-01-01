@@ -16,6 +16,7 @@ use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
 use Capell\Core\Models\Term;
 use Capell\Core\Models\Translation;
+use Capell\Core\Support\Content\PageHeading;
 use Capell\Core\Support\Publishing\PageReviewGuard;
 use Capell\Core\Support\Url\RedirectTargetPolicy;
 use Capell\MigrationAssistant\Actions\StoreImportedMediaAction;
@@ -538,11 +539,12 @@ final class ImportedPageReader
      */
     private function withoutForeignCanonical(array $meta, array $descriptor, string $page): array
     {
-        if (($meta['canonical_pageable_id'] ?? null) !== null) {
+        // SEO Checks keeps the choice of the editor under a number of its own, and names the page again from it.
+        if (($meta['canonical_pageable_id'] ?? $meta['canonical_page_id'] ?? null) !== null) {
             $this->notes->add('canonical_page', $page);
         }
 
-        unset($meta['canonical_pageable_id'], $meta['canonical_pageable_type']);
+        unset($meta['canonical_pageable_id'], $meta['canonical_pageable_type'], $meta['canonical_page_id']);
         $address = is_string($meta['canonical_url'] ?? null) ? trim($meta['canonical_url']) : '';
 
         if ($address !== '' && ! $this->staysOnSite($address, $this->siteRef($descriptor))) {
@@ -681,6 +683,7 @@ final class ImportedPageReader
             $title = is_string($row['title'] ?? null) ? $this->cleaner->plain($row['title'], $page, $this->notes) : '';
             $title = $title === '' && $isPage ? Str::limit($page, self::MAX_TITLE, '') : $title;
             $meta = is_array($row['meta'] ?? null) ? array_filter($row['meta'], is_string(...), ARRAY_FILTER_USE_KEY) : [];
+            $meta = $this->withoutTooLongHeading($meta, $page, $row['language_code'] ?? null);
             $meta = $this->withLocalMedia($this->cleaner->values($meta, $page, $this->notes));
 
             if ($isPage) {
@@ -720,7 +723,7 @@ final class ImportedPageReader
     /** @return string|array<array-key, mixed>|null */
     private function content(mixed $content, ContentStructure $structure, ?Translation $current, string $page): string|array|null
     {
-        if ($content === null || $content === '' || $content === []) {
+        if (in_array($content, [null, '', []], true)) {
             return null;
         }
 
@@ -899,11 +902,31 @@ final class ImportedPageReader
     {
         $limit = config('migration-assistant.limits.max_page_text_characters', 1_000_000);
         $limit = is_numeric($limit) ? (int) $limit : 1_000_000;
+
         $length = static fn (mixed $value): int => mb_strlen(is_string($value) ? $value : (string) json_encode($value));
 
         return $length($row['title'] ?? '') > self::MAX_TITLE
             || $length($row['content'] ?? '') > $limit
             || $length($row['meta'] ?? '') > $limit;
+    }
+
+    /**
+     * A formatted heading has the same limit as in the page form. Without it the page shows its plain title, so the
+     * other words are kept.
+     *
+     * @param  array<string, mixed>  $meta
+     * @return array<string, mixed>
+     */
+    private function withoutTooLongHeading(array $meta, string $page, mixed $language): array
+    {
+        foreach ([PageHeading::TITLE_KEY, PageHeading::HERO_TITLE_KEY] as $key) {
+            if (PageHeading::isTooLong($meta[$key] ?? null)) {
+                unset($meta[$key]);
+                $this->notes->add('heading_too_long', $page, $this->label($language));
+            }
+        }
+
+        return $meta;
     }
 
     /** @param  array<string, mixed>  $descriptor */

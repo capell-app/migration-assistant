@@ -4,4 +4,4 @@ You build a package file from a page or a whole site with a command, copy it acr
 
 The writing happens in background jobs, which your host or developer must have running. Before it writes, it checks again that the person who started the import is still allowed to. With Publishing Studio and **Workspaces** on, imports land in a draft workspace you name. Otherwise they go straight to Pages. The import tells you which.
 
-Two commands undo an import. One lists the records it created, the other bins the pages nobody has edited since, and a preview run shows the result first. Each import then appears in the Import history list in the admin with its status.
+You can undo an import on its own screen, or with a command. Pages nobody has edited since go to the bin, once you agree to the result shown. Each import then appears in the Import history list in the admin with its status.

@@ -2,7 +2,11 @@
 
 declare(strict_types=1);
 
+use Capell\Core\Models\AssetAttachment;
+use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PagePropertyValue;
+use Capell\Core\Models\Translation;
 use Capell\MigrationAssistant\Actions\PruneImportEvidenceAction;
 use Capell\MigrationAssistant\Console\Commands\PruneImportEvidenceCommand;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
@@ -49,6 +53,21 @@ it('previews expired archives and reports storage without deleting anything', fu
     Storage::disk('local')->assertExists(retentionArchivePath($expired));
 });
 
+it('keeps an old import whose picture somebody put on a page', function (): void {
+    // Bug caught: the clean-up put a picture in the bin that a page was showing.
+    [$used, $unused] = [retentionSession(), retentionSession()];
+    [$shown, $spare] = [Media::factory()->model($used)->create(), Media::factory()->model($unused)->create()];
+    $page = Page::factory()->create();
+    AssetAttachment::query()->create(['related_type' => $page->getMorphClass(), 'related_id' => (string) $page->getKey(), 'asset_type' => $shown->getMorphClass(), 'asset_id' => (string) $shown->getKey(), 'order' => 1]);
+
+    $report = PruneImportEvidenceAction::run(prune: true);
+
+    expect($report->eligibleSessionIds)->toBe([$unused->id])
+        ->and($used->fresh())->not->toBeNull()
+        ->and(Media::query()->whereKey($shown->getKey())->exists())->toBeTrue()
+        ->and(Media::query()->whereKey($spare->getKey())->exists())->toBeFalse();
+});
+
 it('requires an explicit prune flag and honours configured retention', function (): void {
     $expired = retentionSession(['updated_at' => now()->subDays(8)]);
     Storage::disk('local')->put(retentionArchivePath($expired), 'archive');
@@ -74,6 +93,41 @@ it('protects active imports legal holds and unresolved recovery evidence', funct
     expect(PruneImportEvidenceAction::run(prune: true)->pruned)->toBe(0)
         ->and(ImportSession::query()->count())->toBe(4)->and($report->fresh())->not->toBeNull();
     Storage::disk('local')->assertExists(retentionArchivePath($held));
+});
+
+it('removes the file of an import that nobody confirmed, but not of one that waits for a worker', function (): void {
+    // Bug caught: the package of every import somebody started and left stayed on the server for good.
+    $left = array_map(
+        static fn (ImportSessionStatus $status): ImportSession => retentionSession(['status' => $status]),
+        [ImportSessionStatus::Parsed, ImportSessionStatus::Mapped, ImportSessionStatus::Validated],
+    );
+    $waiting = retentionSession(['status' => ImportSessionStatus::Queued]);
+    $today = retentionSession(['status' => ImportSessionStatus::Validated, 'updated_at' => now()]);
+    foreach ([...$left, $waiting, $today] as $session) {
+        Storage::disk('local')->put(retentionArchivePath($session), 'archive');
+    }
+
+    PruneImportEvidenceAction::run(prune: true);
+
+    foreach ($left as $session) {
+        Storage::disk('local')->assertMissing(retentionArchivePath($session));
+    }
+
+    Storage::disk('local')->assertExists(retentionArchivePath($waiting));
+    Storage::disk('local')->assertExists(retentionArchivePath($today));
+});
+
+it('removes the pictures of an import that failed, and no picture of a page', function (): void {
+    // Bug caught: pictures are stored before the pages, so an import that failed left them behind for good.
+    $failed = retentionSession();
+    $unused = Media::factory()->model($failed)->create();
+    $kept = Media::factory()->model(Page::factory()->create())->create();
+
+    PruneImportEvidenceAction::run(prune: true);
+
+    expect(ImportSession::query()->whereKey($failed->id)->exists())->toBeFalse()
+        ->and(Media::query()->whereKey($unused->getKey())->exists())->toBeFalse()
+        ->and(Media::query()->whereKey($kept->getKey())->exists())->toBeTrue();
 });
 
 it('prunes resolved reports and audits coherently and tolerates missing files and retries', function (): void {
@@ -173,3 +227,16 @@ it('rolls database evidence back after a vetoed session delete and can retry wit
     expect(PruneImportEvidenceAction::run(prune: true)->pruned)->toBe(1)
         ->and($report->fresh())->toBeNull();
 });
+
+it('keeps a picture that a text or a field of a page shows', function (string $how): void {
+    $session = retentionSession();
+    $picture = Media::factory()->model($session)->create();
+    $page = Page::factory()->create();
+    if ($how === 'text') {
+        Translation::factory()->create(['translatable_type' => $page->getMorphClass(), 'translatable_id' => $page->id, 'content' => '<p><img src="' . $picture->getUrl() . '" alt=""></p>']);
+    } else {
+        PagePropertyValue::factory()->create(['site_id' => $page->site_id, 'page_id' => $page->id, 'media_id' => $picture->id]);
+    }
+    PruneImportEvidenceAction::run(prune: true);
+    expect(Media::query()->whereKey($picture->getKey())->exists())->toBeTrue();
+})->with(['text', 'field']);

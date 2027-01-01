@@ -23,7 +23,6 @@ it('registers every permission listed in plan section 6.9', function (): void {
     $expected = [
         'page.export',
         'page.import',
-        'page.import.update-shared-relations',
         'page.import.publish-live',
         'import-session.view',
         'import-session.cancel',

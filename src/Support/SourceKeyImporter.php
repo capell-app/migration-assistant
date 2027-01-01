@@ -22,6 +22,20 @@ final class SourceKeyImporter
      */
     public const array IDENTITY_BOUND_ENVIRONMENTS = ['voyager-db', 'statamic-files'];
 
+    /** Whether a record is still what an import last wrote. One that no import made is somebody's own work. */
+    public function isAsImported(Model $target): bool
+    {
+        $key = $target->getKey();
+
+        if (! is_int($key) && ! is_string($key)) {
+            return false;
+        }
+
+        $mapping = DB::table(TableName::resolve('import_source_keys'))->where('target_class', $target::class)->where('target_id', $key)->latest('id')->first();
+
+        return $mapping !== null && in_array($mapping->target_checksum, [$this->checksum(RollbackProvenance::withoutPlace($target)), $this->checksum($target->getAttributes())], true);
+    }
+
     /**
      * @template T of Model
      *

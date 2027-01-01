@@ -8,11 +8,11 @@ You build a package file from a page or a whole site with a command, copy it acr
 
 The writing happens in background jobs, which your host or developer must have running. Before it writes, it checks again that the person who started the import is still allowed to. With Publishing Studio and **Workspaces** on, imports land in a draft workspace you name. Otherwise they go straight to Pages. The import tells you which.
 
-Two commands undo an import. One lists the records it created, the other bins the pages nobody has edited since, and a preview run shows the result first. Each import then appears in the Import history list in the admin with its status.
+You can undo an import on its own screen, or with a command. Pages nobody has edited since go to the bin, once you agree to the result shown. Each import then appears in the Import history list in the admin with its status.
 
 - **Price and availability:** Check current availability and price on the [Capell Marketplace listing](https://capell.app/marketplace/extensions/migration-assistant).
 - **Licence:** Published under MIT in `composer.json`.
-- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0.100`, `capell-app/core ^1.0.100`, `illuminate/database ^11.0|^12.0|^13.0`, `illuminate/support ^12.41.1|^13.0`, `lorisleiva/laravel-actions ^2.8`, `spatie/laravel-package-tools ^1.15`.
+- **Requires:** `PHP ^8.4`, `capell-app/admin ^1.0.101`, `capell-app/core ^1.0.101`, `illuminate/database ^11.0|^12.0|^13.0`, `illuminate/support ^12.41.1|^13.0`, `lorisleiva/laravel-actions ^2.8`, `spatie/laravel-package-tools ^1.15`.
 - **Install:** `composer require capell-app/migration-assistant`.
 
 ## Quick Start
@@ -31,9 +31,9 @@ Source, target, and executor registries support file and database imports; datab
 
 ## Limits And Pitfalls
 
-- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0.100`, `capell-app/core ^1.0.100`.
+- Install the required Capell packages at the versions in `composer.json`: `capell-app/admin ^1.0.101`, `capell-app/core ^1.0.101`.
 - Run migrations before opening package resources or public routes.
-- Keep the host Laravel scheduler running so package-registered schedules can execute: `migration-assistant:reclaim-stale (everyTenMinutes; manifest declared)`.
+- Keep the host Laravel scheduler running so package-registered schedules can execute: `migration-assistant:reclaim-stale (everyTenMinutes; package registered)`.
 
 ## Screens And Workflow
 
@@ -44,21 +44,21 @@ Source, target, and executor registries support file and database imports; datab
 - Import session index or host admin surface (admin).
 - Import validation summary (admin).
 - Completed page import and recovery report (admin).
-- Relation resolution review (admin).
 - Rollback report view (admin).
 - Import session index or host admin surface with admin sidebar menu open (admin).
+- Close-up of the import check (admin).
 
 ## Install Impact
 
 - Required packages: `capell-app/admin`, `capell-app/core`.
 - Admin navigation: declares `admin-page: ImportPagesPageContribution`, `admin-page: ImportSitesPageContribution`, `admin-resource: ImportSessionResourceContribution`; each Filament page or resource controls its own navigation visibility.
 - Admin/editor extensions: none declared.
-- Permissions: `page.export`, `page.import`, `page.import.update-shared-relations`, `page.import.publish-live`, `import-session.view`, `import-session.cancel`, `import-session.retry`, `import-session.rollback`, `import-session.legal-hold`, `View:ImportPagesPage`; access also governed by package policies: `ImportSessionPolicy`.
+- Permissions: `page.export`, `page.import`, `page.import.publish-live`, `import-session.view`, `import-session.cancel`, `import-session.retry`, `import-session.rollback`, `import-session.legal-hold`, `View:ImportPagesPage`; access also governed by package policies: `ImportSessionPolicy`.
 - Public routes: none declared.
 - Database changes: package migrations are declared.
 - Config: `config/migration-assistant.php`.
 - Settings: no package settings declared.
-- Queues or schedules: scheduled commands `migration-assistant:reclaim-stale (everyTenMinutes; manifest declared)`; queue jobs `ExecuteImportPlanJob`.
+- Queues or schedules: scheduled commands `migration-assistant:reclaim-stale (everyTenMinutes; package registered)`; queue jobs `ExecuteImportPlanJob`.
 - Cache tags: none declared.
 - Commands: `migration-assistant:export`, `migration-assistant:import`, `migration-assistant:prune`, `migration-assistant:reclaim-stale`, `migration-assistant:rollback-execute`, `migration-assistant:rollback-report`, `migration-assistant:status`.
 

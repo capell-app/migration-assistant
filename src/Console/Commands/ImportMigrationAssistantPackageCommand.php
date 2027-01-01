@@ -14,7 +14,6 @@ use Capell\MigrationAssistant\Actions\Imports\StartSiteImportAction;
 use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Data\PageReviewRow;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
@@ -132,10 +131,7 @@ final class ImportMigrationAssistantPackageCommand extends Command
                 reviewRows: $startedState->reviewRows,
                 pageDecisions: $pageDecisions,
                 resolveRows: $startedState->resolveRows,
-                relationDecisions: $this->defaultRelationDecisions($startedState),
-                canUpdateSharedRelations: false,
             ),
-            forceValidation: true,
         );
 
         $session = $this->session($validatedState->sessionId);
@@ -317,26 +313,6 @@ final class ImportMigrationAssistantPackageCommand extends Command
             $decisions[$uuid] = ['action' => $collision === PageReviewRow::COLLISION_URL_LIVE && $updateExisting
                 ? PageReviewRow::ACTION_UPDATE
                 : PageReviewRow::ACTION_SKIP];
-        }
-
-        return $decisions;
-    }
-
-    /**
-     * @return array<string, array{action: string, target_id?: int|string|null, notes?: string}>
-     */
-    private function defaultRelationDecisions(PageImportWizardStateData $state): array
-    {
-        $decisions = $state->relationDecisions;
-
-        foreach ($state->resolveRows as $row) {
-            $ref = $row['ref'] ?? null;
-
-            if (! is_string($ref) || $ref === '' || isset($decisions[$ref])) {
-                continue;
-            }
-
-            $decisions[$ref] = ['action' => RelationResolveRow::ACTION_CLONE_IMPORTED];
         }
 
         return $decisions;

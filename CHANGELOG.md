@@ -4,21 +4,40 @@ All notable changes to `capell-app/migration-assistant` will be documented in th
 
 ## Unreleased
 
+- An undo says when a picture stays in the media library because a page, also one in the bin, still shows it.
+- The screen of an undone import names the pages that stayed and why. The result of an import that only changed pages no longer promises an undo.
+- The clean-up of old imports keeps an import whose picture a page shows.
+- An import that is cut off three times at the same place ends and says why. It started again every half hour without end.
+- An import runs with the queue worker of the installation guide, a plain `php artisan queue:work`. It waited in a queue of its own, `migration-assistant`, that such a worker does not read, so the screen stayed on Queued. If you run a worker for that queue only, set `MIGRATOR_QUEUE=migration-assistant`.
+- An undo does not bring back the old text of pages the import changed. The window, the message, the import's page and the command now name those pages and lead to the History of each. Such an import counts as **Partly undone**, and one that only changed pages shows **Undo this import** greyed, with the reason.
+- The page of an import is headed by the file name, says when an import was undone, and keeps reference numbers under **Details**. The legal hold is under **More** as **Keep these records**.
+- An import can be undone on its own screen: **Undo this import** says which pages go to the bin and which stay, and changes nothing before you agree. It needs the right `import-session.rollback`. Until now only a command could do it. An import into the same database with restricted accounts still needs the command.
+- An imported page chooses no main page by the number it had on the other site.
+- An import names the pages that have saved changes waiting on the other site, which the file does not have. Undoing an import leaves a page alone that has such changes here.
+- An import that cannot be read, cancelled or tried again says why and what to do next, in English and German.
+- An import that was cut off is taken up again within half an hour. `migration-assistant:reclaim-stale` was never scheduled.
+- A formatted heading has the same length limit in an import as in the page form. One that is longer is left out, the page shows its plain title, and the preview and the result name the page.
+- Lists, clean-ups and links between tables find their rows through an index. Run the new migration.
 - An import into the same database with restricted accounts can write pages and be rolled back again. Core keeps the order of page changes in `site_domain_claim_locks`, and the plan did not name that table, so the database or the plan itself refused.
 - An import into the same database that lacks a right names the right and the table before it writes anything.
 - An import of pages into the same database that was made before this version can still be undone once its account has the new right. A refused undo says why, instead of ending in an error.
 - Undoing an import now decides for a whole page at once: the page, its words in every language, its addresses, its pictures and what somebody gave it. When a person changed, added or binned any of that since the import, the whole page stays, with the imported pages above it and its site. It used to decide record by record, so a page could stay behind empty, or an edited page could go because only its words had changed.
 - Undoing an import takes a page back again when only its place in the tree changed, because somebody added, moved or removed another page, or when an update added a column since. It used to count as edited, and an import into the same database could not be undone at all after such an update. This needs a report made with this version; for an earlier import such pages stay, whole.
+- The mail about a failed import names the import and gives the reason. It showed the text `:workspace`.
+- The bell in the admin shows when an import has finished or failed. The message was stored in a form the bell does not read.
 - Undoing an import deletes nothing for good. A page that nobody touched goes to the bin with its words, addresses, pictures, tags and details, and can be restored whole. The same import can then run again: a page in the bin does not hold its address. Menus and pictures go to the bin too.
 - People, roles, permissions, settings, categories, redirects and words added to an older page have no bin, so they stay when an import is undone. The command lists them by number and kind, says where to remove them and ends with exit code 3. The same import uses them again. They used to be deleted when nobody had changed them.
 - Undoing an import leaves a page or site alone when somebody made something for it since: a draft, a layout, a form, an event, a booking or a record of a package it does not know.
 - Undoing an import leaves a page that something else still points at: a real key, a column named `page_id`, a pair of type and id, a menu item, or a page named in the content of another page. The command names each page that stays and says why.
 - `migration-assistant:rollback-execute` says how many pages go to the bin and how many stay, and asks before it changes anything. `--force` goes on without asking. Scripts, `--json` and `--no-interaction` need `--force`, otherwise nothing is changed. The dry run says the same numbers.
+- `migration-assistant:prune` also offers to remove imports that somebody started and never confirmed, once they are older than the retention period. Their files, up to 250 MB each, stayed on the server for good. The pictures of an import that failed go to the media bin with it.
 - Undoing an import takes a picture on its own only when nothing shows it, not even a page in the bin: no words, blocks, menus or settings, also of other imports.
 - Undoing an import leaves what it cannot be sure about and says so, for example a page whose words the reading account of an import into the same database may not read.
 - Undoing an import from an archive finds words, addresses and pictures that were saved after the import, and leaves such a page whole. Its other pages go to the bin, because the record of such an import names no words.
 - Visits to an address and the smaller copies the server makes of a picture no longer count as an edit when an import is undone.
 - Importing from the same source again no longer skips or refuses a page as changed when only its place in the tree changed.
+- An import that needs a site, layout or page type this website does not have is stopped at the validation step, which names what is missing. It could be started before, and failed after three tries.
+- The import wizard no longer has a Resolve step. The import never read what was chosen there. The permission `page.import.update-shared-relations`, which guarded one of those choices, is gone too.
 - An import into the same database also names the tables its reading account may not read, and a right that an account must not have. These messages are in German too.
 - A page whose parent is on this site already goes back under it, also when the file does not hold the parent. It used to land at the top level. The parent is found by its identity, or by its address when no page has that identity, on the same site only. The import says when it cannot tell which page is the parent. Export the page again: a file from an earlier version does not name the parent, and the import says so.
 - The import says how many sections, and how many pictures in them, stay behind because they are in the layout of a page: "Left behind: 3 sections with 2 pictures."

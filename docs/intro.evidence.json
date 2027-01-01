@@ -75,9 +75,9 @@
         ]
     },
     {
-        "claim": "Two commands undo an import. One lists the records it created, the other bins the pages nobody has edited since, and a preview run shows the result first.",
+        "claim": "You can undo an import on its own screen, or with a command. Pages nobody has edited since go to the bin, once you agree to the result shown.",
         "evidence": [
-            "src/Console/Commands/ShowMigrationAssistantRollbackReportCommand.php",
+            "src/Filament/Resources/ImportSessions/Pages/ViewImportSession.php",
             "src/Console/Commands/ExecuteMigrationAssistantRollbackCommand.php",
             "src/Actions/ExecuteImportRollbackAction.php"
         ]

@@ -21,6 +21,7 @@ use Capell\Tests\Fixtures\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Illuminate\Testing\PendingCommand;
 use Spatie\Permission\Models\Permission;
@@ -371,8 +372,31 @@ it('changes nothing when nobody can be asked and --force is missing', function (
 ]);
 
 it('runs stale session recovery with explicit limits', function (): void {
-    expect(Artisan::call('migration-assistant:reclaim-stale', ['--minutes' => '30', '--limit' => '2']))->toBe(0);
-    expect(Artisan::output())->toContain('0');
+    Queue::fake();
+    $session = static function (int $minutesOld): ImportSession {
+        $session = ImportSession::query()->create([
+            'uuid' => (string) Str::uuid(),
+            'kind' => ImportSessionKind::PageImport,
+            'status' => ImportSessionStatus::Running,
+            'source_filename' => 'pages.zip',
+        ]);
+        ImportSession::query()->whereKey($session->getKey())->update(['updated_at' => now()->subMinutes($minutesOld)]);
+
+        return $session;
+    };
+    $oldest = $session(90);
+    $older = $session(80);
+    $beyondTheLimit = $session(70);
+    $recent = $session(45);
+
+    expect(Artisan::call('migration-assistant:reclaim-stale', ['--minutes' => '60', '--limit' => '2']))->toBe(0)
+        ->and($oldest->refresh()->status)->toBe(ImportSessionStatus::Queued)
+        ->and($older->refresh()->status)->toBe(ImportSessionStatus::Queued)
+        ->and($beyondTheLimit->refresh()->status)->toBe(ImportSessionStatus::Running);
+
+    expect(Artisan::call('migration-assistant:reclaim-stale', ['--minutes' => '60', '--limit' => '2']))->toBe(0)
+        ->and($beyondTheLimit->refresh()->status)->toBe(ImportSessionStatus::Queued)
+        ->and($recent->refresh()->status)->toBe(ImportSessionStatus::Running);
 });
 
 it('refuses to execute a console import without an actor who may import pages', function (): void {

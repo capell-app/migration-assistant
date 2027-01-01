@@ -15,7 +15,6 @@ use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportStatusData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Data\PageReviewRow;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Models\ImportSession;
@@ -39,21 +38,16 @@ it('keeps import pages page local wizard state transitions deterministic', funct
         ->and($page->getSubNavigation())->toBeArray()
         ->and($page->getProgressPercent())->toBe(0)
         ->and($page->getTargetWorkspaceUrl())->toBeNull()
-        ->and($page->confirmationMatches())->toBeTrue()
-        ->and($page->hasUpdateExistingRelationDecision())->toBeFalse();
+        ->and($page->confirmationMatches())->toBeTrue();
 
     $page->sessionStatus = ImportSessionStatus::Queued->value;
     $page->targetUrl = 'https://example.test/workspace';
     $page->confirmationExpected = 'Main Workspace';
     $page->confirmation = ' main workspace ';
-    $page->relationDecisions = [
-        'site:1' => ['action' => RelationResolveRow::ACTION_UPDATE_EXISTING],
-    ];
 
     expect($page->getProgressPercent())->toBe(5)
         ->and($page->getTargetWorkspaceUrl())->toBe('https://example.test/workspace')
-        ->and($page->confirmationMatches())->toBeTrue()
-        ->and($page->hasUpdateExistingRelationDecision())->toBeTrue();
+        ->and($page->confirmationMatches())->toBeTrue();
 
     $page->sessionStatus = ImportSessionStatus::Running->value;
     expect($page->getProgressPercent())->toBe(50);
@@ -68,7 +62,6 @@ it('keeps import pages page local wizard state transitions deterministic', funct
         ->and($page->reviewRows)->toBe([])
         ->and($page->pageDecisions)->toBe([])
         ->and($page->resolveRows)->toBe([])
-        ->and($page->relationDecisions)->toBe([])
         ->and($page->validationSummary)->toBe([])
         ->and($page->confirmation)->toBe('')
         ->and($page->confirmationExpected)->toBe('')
@@ -85,7 +78,6 @@ it('applies import wizard and status DTOs to the page state', function (): void 
         reviewRows: [['uuid' => 'page-home']],
         pageDecisions: ['page-home' => ['action' => PageReviewRow::ACTION_CREATE]],
         resolveRows: [['ref' => 'site:1']],
-        relationDecisions: ['site:1' => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => 1]],
         validationSummary: ['blocking_errors' => []],
         confirmationExpected: 'Imported Workspace',
     ));
@@ -97,7 +89,6 @@ it('applies import wizard and status DTOs to the page state', function (): void 
         ->and($page->reviewRows)->toBe([['uuid' => 'page-home']])
         ->and($page->pageDecisions)->toBe(['page-home' => ['action' => PageReviewRow::ACTION_CREATE]])
         ->and($page->resolveRows)->toBe([['ref' => 'site:1']])
-        ->and($page->relationDecisions)->toBe(['site:1' => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => 1]])
         ->and($page->validationSummary)->toBe(['blocking_errors' => []])
         ->and($page->confirmationExpected)->toBe('Imported Workspace')
         ->and($page->confirmation)->toBe('');
@@ -121,25 +112,9 @@ it('applies import wizard and status DTOs to the page state', function (): void 
         ->and($page->targetUrl)->toBe('https://example.test/imported');
 });
 
-it('backs from resolve to the correct previous wizard step', function (): void {
+it('goes back from the last check to the list of pages', function (): void {
     $page = new ImportPagesPage;
-    $page->resolveRows = [];
-
-    $page->backToResolve();
-
-    expect($page->step)->toBe(ImportPagesPage::STEP_REVIEW);
-
-    $page->resolveRows = [
-        [
-            'ref' => 'site:1',
-            'top_match' => ['local_id' => 1],
-            'alternatives' => [['local_id' => 2]],
-        ],
-    ];
-
-    $page->backToResolve();
-
-    expect($page->step)->toBe(ImportPagesPage::STEP_RESOLVE);
+    $page->step = ImportPagesPage::STEP_VALIDATE;
 
     $page->backToReview();
 
@@ -154,41 +129,16 @@ it('covers advance-to-validation decision sanitizers and guard branches', functi
         reviewRows: [],
         pageDecisions: [],
         resolveRows: [],
-        relationDecisions: [],
-        canUpdateSharedRelations: false,
     ));
 
     expect($state->step)->toBe(ImportPagesPage::STEP_UPLOAD);
-
-    $resolveState = $action->handle(new PageImportDecisionData(
-        sessionId: 999999,
-        reviewRows: [],
-        pageDecisions: [],
-        resolveRows: [
-            [
-                'ref' => 'site:1',
-                'top_match' => ['local_id' => 1],
-                'alternatives' => [['local_id' => 2]],
-            ],
-        ],
-        relationDecisions: [
-            'site:1' => [
-                'action' => RelationResolveRow::ACTION_CREATE_NEW,
-            ],
-        ],
-        canUpdateSharedRelations: false,
-    ));
-
-    expect($resolveState->step)->toBe(ImportPagesPage::STEP_RESOLVE);
 
     $missingSessionState = $action->handle(new PageImportDecisionData(
         sessionId: 999999,
         reviewRows: [],
         pageDecisions: [],
         resolveRows: [],
-        relationDecisions: [],
-        canUpdateSharedRelations: false,
-    ), true);
+    ));
 
     expect($missingSessionState->step)->toBe(ImportPagesPage::STEP_UPLOAD);
 
@@ -224,14 +174,7 @@ it('covers advance-to-validation decision sanitizers and guard branches', functi
             'page-three' => 'bad',
         ],
         'resolveRows' => [],
-        'relationDecisions' => [
-            'site:1' => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => '44', 'notes' => 'Matched'],
-            'site:2' => ['target_id' => ''],
-            8 => ['action' => RelationResolveRow::ACTION_SKIP],
-            'site:3' => false,
-        ],
-        'canUpdateSharedRelations' => false,
-    ]), true);
+    ]));
     $relationsSummary = $validated->validationSummary['relations'] ?? null;
     throw_unless(is_array($relationsSummary), RuntimeException::class);
     expect($validated->step)->toBe(ImportPagesPage::STEP_VALIDATE)
@@ -239,14 +182,10 @@ it('covers advance-to-validation decision sanitizers and guard branches', functi
             'page-one' => ['action' => PageReviewRow::ACTION_UPDATE, 'notes' => 'Keep copy'],
             'page-two' => ['action' => PageReviewRow::ACTION_CREATE],
         ])
-        ->and($validated->relationDecisions)->toBe([
-            'site:1' => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => '44', 'notes' => 'Matched'],
-            'site:2' => ['action' => RelationResolveRow::ACTION_USE_EXISTING],
-        ])
         ->and($session->refresh()->page_decisions)->toBe($validated->pageDecisions)
-        ->and($session->relation_decisions)->toBe($validated->relationDecisions)
+        ->and($session->relation_decisions)->toBe([])
         ->and($relationsSummary['match'])->toBe(1)
-        ->and($validated->validationSummary['blocking_errors'])->toHaveCount(2);
+        ->and($validated->validationSummary['blocking_errors'])->toBe([]);
 });
 
 it('derives import target names and default decisions from secured upload state', function (): void {
@@ -297,10 +236,7 @@ it('derives import target names and default decisions from secured upload state'
             'page-about' => ['action' => PageReviewRow::ACTION_CREATE],
             'page-update' => ['action' => PageReviewRow::ACTION_UPDATE],
         ])
-        ->and($named->relationDecisions['layout:missing'])->toBe(['action' => RelationResolveRow::ACTION_CREATE_NEW, 'target_id' => null])
-        ->and($named->relationDecisions['layout:matched'])->toBe(['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => $localLayoutId])
         ->and($defaulted->pageDecisions)->toBe($named->pageDecisions)
-        ->and($defaulted->relationDecisions)->toBe($named->relationDecisions)
         ->and(data_get(ImportSession::query()->findOrFail($named->sessionId)->resolution_map, 'resolved.layout:matched.local_id'))->toBe($localLayoutId);
 });
 
@@ -335,17 +271,6 @@ it('summarizes validation buckets blockers warnings and media reuse branches', f
         ],
         unresolved: ['layout:missing', 'type:missing', 'media:missing', 'site:missing'],
     );
-
-    $relationDecisions = [
-        'site:1' => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => 1],
-        'layout:7' => ['action' => RelationResolveRow::ACTION_CREATE_NEW],
-        'type:9' => ['action' => RelationResolveRow::ACTION_CLONE_IMPORTED],
-        'media:3' => ['action' => RelationResolveRow::ACTION_UPDATE_EXISTING],
-        'media:4' => ['action' => RelationResolveRow::ACTION_SKIP],
-        'layout:missing' => ['action' => RelationResolveRow::ACTION_CREATE_NEW],
-        'type:missing' => ['action' => RelationResolveRow::ACTION_CLONE_IMPORTED],
-        'media:missing' => ['action' => RelationResolveRow::ACTION_SKIP],
-    ];
 
     $package = new PackageReadResult(
         archivePath: '/tmp/import.zip',
@@ -384,31 +309,14 @@ it('summarizes validation buckets blockers warnings and media reuse branches', f
     }
 
     $package = new PackageReadResult($package->archivePath, $package->manifest, $package->integrity, [...$package->payload, ...$pages]);
-    $summary = new BuildImportValidationSummaryAction(new BuildPageReviewRowsAction($detector))->run($package, $map, $pageDecisions, $relationDecisions);
+    $summary = new BuildImportValidationSummaryAction(new BuildPageReviewRowsAction($detector))->run($package, $map, $pageDecisions);
     $pageBuckets = $summary->pages;
     $relationBuckets = $summary->relations;
-    $pageBlockers = array_slice($summary->blockingErrors, 0, 1);
-    $relationBlockers = array_slice($summary->blockingErrors, 1);
-    $pageWarnings = array_slice($summary->warnings, 0, 1);
-    // What the file itself lacks comes after these.
-    $relationWarnings = array_slice($summary->warnings, 1, 1);
-
     expect($pageBuckets)->toBe(['create' => 2, 'update' => 1, 'skip' => 1])
-        ->and($pageBlockers)->toBe([
-            'Page page-workspace cannot be created — its URL is already claimed by another workspace.',
-        ])
-        ->and($pageWarnings)->toBe([
-            'Page Live Collision is set to "create" but its URL already exists on a live page.',
-        ]);
+        ->and($summary->blockingErrors[0] ?? null)->toBe(__('migration-assistant::imports.address_taken_in_draft', ['page' => 'page-workspace']))
+        ->and($summary->warnings[0] ?? null)->toBe(__('migration-assistant::imports.address_taken_live', ['page' => 'Live Collision']));
 
-    expect($relationBuckets)->toBe(['match' => 1, 'create' => 2, 'clone' => 2, 'update' => 1, 'skip' => 2])
-        ->and($relationBlockers)->toBe([
-            'Relation media:3 is set to "update existing" but has no target id.',
-            'Relation site:missing is unresolved — pick create/clone/skip before dispatching.',
-        ])
-        ->and($relationWarnings)->toBe([
-            'Relation site:1 has a low-confidence alternative (#2 at 49%).',
-        ]);
+    expect($relationBuckets)->toBe(['match' => 5, 'create' => 0, 'clone' => 0, 'update' => 0, 'skip' => 0]);
 
     expect($summary->media)->toBe([
         'import' => 2,
@@ -418,28 +326,18 @@ it('summarizes validation buckets blockers warnings and media reuse branches', f
 
 it('passes page decisions to public workflow actions and sends their notices', function (): void {
     $page = new ImportPagesPage;
-    expect($page->canUpdateSharedRelations())->toBeFalse()->and($page->canPublishLive())->toBeFalse();
+    expect($page->canPublishLive())->toBeFalse();
     $page->sessionId = 5;
     $page->reviewRows = [['uuid' => 'page-home']];
     $page->pageDecisions = ['page-home' => ['action' => PageReviewRow::ACTION_SKIP]];
     $page->resolveRows = [['ref' => 'site:1']];
-    $page->relationDecisions = ['site:1' => ['action' => RelationResolveRow::ACTION_CREATE_NEW]];
 
-    foreach ([
-        PageImportWizardStateData::NOTICE_UNRESOLVED_REFERENCES => 'unresolved_references',
-        PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT => 'blocked_by_workspace_conflict',
-        PageImportWizardStateData::NOTICE_BLOCKED_PENDING_DECISIONS => 'blocked_pending_decisions',
-    ] as $notice => $translation) {
-        session()->forget('filament.notifications');
-        fakeResidualImportAction(new AdvancePageImportToValidationAction, new PageImportWizardStateData(step: ImportPagesPage::STEP_RESOLVE, sessionId: 5, notice: $notice, noticeCount: 3), function (PageImportDecisionData $decision, bool $force): void {
-            expect($decision->sessionId)->toBe(5)
-                ->and($decision->canUpdateSharedRelations)->toBeFalse()
-                ->and($force)->toBeTrue();
-        });
-        $page->advanceToValidate();
-        Notification::assertNotified(__('capell-admin::exchanger.' . $translation));
-        expect($page->step)->toBe(ImportPagesPage::STEP_RESOLVE);
-    }
+    fakeResidualImportAction(new AdvancePageImportToValidationAction, new PageImportWizardStateData(step: ImportPagesPage::STEP_REVIEW, sessionId: 5, notice: PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT), function (PageImportDecisionData $decision): void {
+        expect($decision->sessionId)->toBe(5)->and($decision->pageDecisions)->toBe(['page-home' => ['action' => PageReviewRow::ACTION_SKIP]]);
+    });
+    $page->advanceToValidate();
+    Notification::assertNotified(__('capell-admin::exchanger.blocked_by_workspace_conflict'));
+    expect($page->step)->toBe(ImportPagesPage::STEP_REVIEW);
 
     foreach ([
         PageImportStatusData::NOTICE_SUMMARY_BLOCKING_ERRORS => 'summary_blocking_errors',

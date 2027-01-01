@@ -37,8 +37,7 @@ it('builds sorted relation rows for resolved and unresolved references', functio
             'strategy' => 'checksum',
             'confidence' => 1.0,
             'reason' => '',
-        ])
-        ->and($mediaRow->suggestedAction)->toBe(RelationResolveRow::ACTION_USE_EXISTING);
+        ]);
 
     $siteRow = $rows[3];
     expect($siteRow->group)->toBe(RelationResolveRow::GROUP_SITES)
@@ -64,9 +63,7 @@ it('marks unresolved relation rows for creation while preserving unknown groups'
     expect($rows)->toHaveCount(2)
         ->and($rows[0]->group)->toBe('bespoke_without_colon')
         ->and($rows[0]->topMatch)->toBeNull()
-        ->and($rows[0]->suggestedAction)->toBe(RelationResolveRow::ACTION_CREATE_NEW)
         ->and($rows[1]->group)->toBe(RelationResolveRow::GROUP_TYPES)
         ->and($rows[1]->topMatch)->toBeNull()
-        ->and($rows[1]->alternatives)->toBe([])
-        ->and($rows[1]->suggestedAction)->toBe(RelationResolveRow::ACTION_CREATE_NEW);
+        ->and($rows[1]->alternatives)->toBe([]);
 });

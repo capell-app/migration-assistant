@@ -103,6 +103,31 @@ it('notifies the initiating user on a failed import', function (): void {
     );
 });
 
+it('names the import and the reason in the mail about an import that failed', function (): void {
+    // Bug caught: the mail said "The content import into workspace ":workspace" did not complete."
+    $session = makeImportSessionForNotification();
+    $session->forceFill(['status' => ImportSessionStatus::Failed, 'failure_reason' => 'The layout is missing.'])->save();
+
+    $mail = (new ImportFailedNotification($session))->toMail(new User);
+    $words = $mail->subject . ' ' . implode(' ', array_map(strval(...), $mail->introLines));
+
+    expect($words)->toContain('package.zip', 'The layout is missing.')
+        ->and($words)->not->toMatch('/:[a-z_]+/');
+});
+
+it('writes a finished and a failed import so that the bell of the admin shows it', function (string $outcome): void {
+    // Bug caught: the bell reads only rows in Filament's format, so nobody saw these.
+    $session = makeImportSessionForNotification();
+    $notification = $outcome === 'failed' ? new ImportFailedNotification($session) : new ImportCompletedNotification($session);
+
+    $row = $notification->toDatabase(new User);
+
+    expect($row['format'] ?? null)->toBe('filament')
+        ->and($row['title'] ?? null)->toBeString()->not->toBeEmpty()->not->toContain('::')
+        ->and($row['import_session_id'] ?? null)->toBe($session->getKey())
+        ->and(json_encode($row, JSON_THROW_ON_ERROR))->not->toContain('package.zip');
+})->with(['completed', 'failed']);
+
 it('queues completed notifications with only an opaque session reference', function (): void {
     $session = makeImportSessionForNotification();
     $session->forceFill([

@@ -44,10 +44,13 @@ function signInImporter(Site $site, array $rights): User
 
     $role = Role::findOrCreate('importer-' . md5(implode(',', $rights)), 'web');
     $role->syncPermissions($rights);
+
     $person = User::factory()->createOne();
     $person->assignRoleForSite($site, $role);
+
     resolve(PermissionRegistrar::class)->forgetCachedPermissions();
     resolve(PermissionRegistrar::class)->setPermissionsTeamId($site->id);
+
     test()->actingAs($person->refresh());
 
     return $person;
@@ -80,7 +83,7 @@ function redirectTo(Page $page, string $url, array $redirect = []): PageUrl
 function previewAndImport(PackageReadResult $file, Site $target, array $decisions = []): array
 {
     $map = PageWordsArchive::mapTo($file, $target);
-    $before = implode("\n", (new BuildImportValidationSummaryAction)->run($file, $map, $decisions, [])->warnings);
+    $before = implode("\n", (new BuildImportValidationSummaryAction)->run($file, $map, $decisions)->warnings);
     $report = resolve(PageImportService::class)->import($file, $map, pageDecisions: $decisions);
 
     return [$before, $report, implode("\n", $report->notes)];
@@ -356,7 +359,7 @@ it('names a main address on another website, and does not point search engines a
         PageWordsArchive::export([visiblePage(PageWordsArchive::site(['en' => 'English']), 'about')->id]),
         static fn (array $page): array => [...$page, 'attributes' => [
             ...capell_test_array($page['attributes'] ?? null),
-            'meta' => ['canonical_url' => $canonical, 'canonical_pageable_type' => 'page', 'canonical_pageable_id' => 1],
+            'meta' => ['canonical_url' => $canonical, 'canonical_pageable_type' => 'page', 'canonical_pageable_id' => 1, 'canonical_page_id' => 1],
         ]],
     );
     signInImporter($target, [...PAGES, CapellPermission::PublishPage->name()]);
@@ -366,7 +369,7 @@ it('names a main address on another website, and does not point search engines a
 
     expect($report->errors)->toBe([])
         ->and($meta['canonical_url'] ?? null)->toBe($canonical)
-        ->and(array_intersect_key((array) $meta, ['canonical_pageable_type' => 1, 'canonical_pageable_id' => 1]))->toBe([])
+        ->and(array_intersect_key((array) $meta, ['canonical_pageable_type' => 1, 'canonical_pageable_id' => 1, 'canonical_page_id' => 1]))->toBe([])
         ->and($before)->toContain('Choose the page again here')
         ->and(str_contains($before, 'the main address is ' . $canonical))->toBe($leaves)
         ->and($after)->toBe($before);
@@ -406,7 +409,7 @@ it('refuses a file with the same page number twice, before the import and during
     $map = PageWordsArchive::mapTo($file, $target);
     $said = 'This file has the same page number more than once, so the import is refused. Export the pages again, then import the new file. The pages are: Page about.';
 
-    expect((new BuildImportValidationSummaryAction)->run($file, $map, [], [])->blockingErrors)->toContain($said)
+    expect((new BuildImportValidationSummaryAction)->run($file, $map, [])->blockingErrors)->toContain($said)
         ->and(resolve(PageImportService::class)->import($file, $map)->errors)->toBe([$said])
         ->and(Page::query()->where('site_id', $target->id)->exists())->toBeFalse()
         ->and(PageUrl::query()->where('site_id', $target->id)->exists())->toBeFalse();
@@ -446,7 +449,7 @@ it('takes no layout of another site, and says so before', function (string $of, 
     $map = new ResolutionMap([...$map->resolved, 'layout:members' => new MatchResolution(localId: $layout->id, strategy: 'key')], []);
     signInImporter($target, PAGES);
 
-    $before = implode("\n", (new BuildImportValidationSummaryAction)->run($file, $map, [], [])->blockingErrors);
+    $before = implode("\n", (new BuildImportValidationSummaryAction)->run($file, $map, [])->blockingErrors);
     $report = resolve(PageImportService::class)->import($file, $map);
 
     expect(Page::query()->where('site_id', $target->id)->where('layout_id', $layout->id)->exists())->toBe($arrives)
@@ -466,7 +469,10 @@ it('never reads a layout number or unreadable settings as they stand in the file
             'shared_relations' => array_diff_key(capell_test_array($page['shared_relations'] ?? null), ['layout' => true]),
         ],
     );
-    Layout::query()->default()->exists() || Layout::factory()->create(['default' => true]);
+    if (! Layout::query()->default()->exists()) {
+        Layout::factory()->create(['default' => true]);
+    }
+
     signInImporter($target, PAGES);
 
     [$before, $report, $after] = previewAndImport($file, $target);

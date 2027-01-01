@@ -13,6 +13,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Filament\Pages\ImportSitesPage;
+use Capell\MigrationAssistant\Filament\Resources\ImportSessions\Schemas\ImportSessionInfolist;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Filament\Actions\Action;
 use Filament\Actions\ViewAction;
@@ -20,6 +21,7 @@ use Filament\Notifications\Notification;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Auth\User;
 
 class ImportSessionsTable implements TableConfigurator
@@ -28,6 +30,8 @@ class ImportSessionsTable implements TableConfigurator
     {
         return $table
             ->defaultSort('created_at', 'desc')
+            // The status says whether an import was undone, which its report knows.
+            ->modifyQueryUsing(fn (Builder $query): Builder => $query->with('rollbackReports'))
             ->columns(static::getTableColumns())
             ->headerActions([
                 Action::make('recover_stale_imports')
@@ -99,12 +103,8 @@ class ImportSessionsTable implements TableConfigurator
                 ->label(__('capell-admin::exchanger.status'))
                 ->badge()
                 ->sortable()
-                ->color(fn (ImportSessionStatus $state): string => match ($state) {
-                    ImportSessionStatus::Completed => 'success',
-                    ImportSessionStatus::Failed => 'danger',
-                    ImportSessionStatus::Running, ImportSessionStatus::Queued => 'warning',
-                    default => 'gray',
-                }),
+                ->formatStateUsing(fn (ImportSessionStatus $state, ImportSession $record): string => ImportSessionInfolist::statusLabel($record))
+                ->color(fn (ImportSessionStatus $state, ImportSession $record): string => ImportSessionInfolist::statusColor($record)),
             TextColumn::make('result_summary')
                 ->label(__('migration-assistant::imports.history.columns.result'))
                 ->state(fn (ImportSession $record): ?string => DescribeImportResultAction::run($record->result_summary))

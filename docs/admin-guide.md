@@ -6,9 +6,9 @@ This guide is for editors running a content import and owners planning a migrati
 
 ### How to start an import
 
-1. Open **System > Import history** and choose **Import pages** or **Import sites**.
+1. Open **Settings > Import history** and choose **Import pages** or **Import sites**.
 2. Upload the Capell package archive (`.zip`), give the workspace a name, and optionally add a note.
-3. Continue to create an import session you can return to from **Import sessions**.
+3. Go on to read the file. An import you leave before you confirm it cannot be opened again, so upload the file once more.
 
 ![An administrator reviews import sessions and their current migration state.](screenshots/import-session-index-or-host-admin-surface.png)
 
@@ -16,26 +16,20 @@ This guide is for editors running a content import and owners planning a migrati
 
 1. After the archive is read, review each proposed page action.
 2. Keep the proposed action, skip an item, or record a note where the preview needs a decision.
-3. Continue to relation resolution when the page review is complete.
+3. Go on to the last check when the page review is complete.
 
 ### How to check validation before importing
 
-1. Complete page review and relation resolution, then open the validation step.
+1. Complete the page review, then open the validation step.
 2. Read the errors and warnings for the package and your decisions.
 3. Fix the package or review decisions for anything marked as an error, then validate again.
-4. Warnings do not block dispatch, but each needs a deliberate review decision. Resolve the warning or record why you accept its consequence in the relevant page or relation review notes before confirming the import.
+4. Read the warnings before you confirm. They do not stop the import.
 
-A `create` decision whose URL already exists on a live page requires you to check the affected page and intended destination: change the URL, choose the correct update target, or skip it as appropriate. A low-confidence relation alternative shows the reference, candidate record and confidence; inspect those records and choose the intended match rather than trusting the suggested mapping. Return to validation after changing a decision. A warning is not an assurance that the import is correct. Keep a current backup and preview a small sample before the full run.
+The page types, layouts and sites in the file are matched to those of this website by themselves. When one is missing here, the last check names it and the import does not start: add it, then import the file again.
+
+When a page that would be added has an address a live page already uses, open that page and decide: change the address, or skip the page. Keep a current backup and try a small sample before the full import.
 
 ![An operator reviews validation errors and warnings before executing an import.](screenshots/import-validation-summary.png)
-
-### How to match references to existing records
-
-1. When your import links to other content (for example an author or a category), open the relation review step.
-2. For each imported reference, choose the matching record that already exists in Capell.
-3. Save your choices before you run the import, so links point to the right place.
-
-![An operator maps imported references to existing records before execution.](screenshots/relation-resolution-review.png)
 
 ### How to validate and run
 
@@ -45,12 +39,12 @@ A `create` decision whose URL already exists on a live page requires you to chec
 
 ### How to import pages through Recovery Center
 
-1. Open **System > Import history** and choose **Import pages**.
-2. Upload a Capell page package, then work through page review, relation resolution, and validation.
+1. Open **Settings > Import history** and choose **Import pages**.
+2. Upload a Capell page package, then work through the page review and the last check.
 3. Dispatch the import and watch its progress.
-4. If something goes wrong, note the import reference and problem details and ask an authorised administrator to assess recovery. Rollback runs from the command line; this screen has no rollback button.
+4. If something goes wrong, note the import reference and problem details and ask an authorised administrator to assess recovery. The administrator can undo the import on its screen; see [How to undo an import](#how-to-undo-an-import).
 
-![An operator imports pages through Recovery Center and reviews validation, relation resolution, execution, and rollback state.](screenshots/recovery-page-imports.png)
+![An operator imports pages through Recovery Center and reviews validation, execution, and rollback state.](screenshots/recovery-page-imports.png)
 
 ### How to review the results
 
@@ -61,8 +55,9 @@ A `create` decision whose URL already exists on a live page requires you to chec
 ### How to undo an import
 
 1. As an editor, give your administrator the import reference and the errors or unexpected results you can see. You may not have access to the session or its reports.
-2. A global administrator with `import-session.view` opens the session and reads its rollback reports. With a current backup, the operator inspects `migration-assistant:rollback-report <session-id-or-uuid>` and runs `migration-assistant:rollback-execute <session-id-or-uuid> --actor=<user-id> --dry-run`.
-3. After reviewing what would go, an authorised operator runs that execution command without `--dry-run`. It says how many pages go to the bin and how many stay, and goes on only after a yes. The named actor must hold `import-session.rollback` and be permitted to delete the affected records. Review the resulting audit and manual instructions.
+2. A global administrator with `import-session.view` and `import-session.rollback` opens the import under **System > Import history** and chooses **Undo this import**. The window says how many pages go to the bin, and names pages that stay and why. Nothing changes before they agree. The button is there once the import has finished or failed, and as long as something is left to undo.
+3. An import into the same database with restricted accounts has no button, and any import can also be undone from the command line. With a current backup, the operator inspects `migration-assistant:rollback-report <session-id-or-uuid>` and runs `migration-assistant:rollback-execute <session-id-or-uuid> --actor=<user-id> --dry-run`.
+4. After reviewing what would go, an authorised operator runs that execution command without `--dry-run`. It says how many pages go to the bin and how many stay, and goes on only after a yes. The named actor must hold `import-session.rollback` and be permitted to delete the affected records. Review the resulting audit and manual instructions.
 
 Rollback decides for a whole page at once: the page, its words in every language, its addresses, its pictures, and tags, notes or attachments somebody gave it.
 
@@ -138,10 +133,10 @@ Rollback does not restore edits to reused records, external effects or backups. 
 
 ### Who does what
 
-| Role       | First useful screen                                 |
-| ---------- | --------------------------------------------------- |
-| Editor     | Recovery Center: review, resolve, validate, and run |
-| Site owner | **Import sessions**: track progress and results     |
+| Role       | First useful screen                             |
+| ---------- | ----------------------------------------------- |
+| Editor     | **Import history**: review, check and run       |
+| Site owner | **Import sessions**: track progress and results |
 
 ## Troubleshooting for editors
 

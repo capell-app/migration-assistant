@@ -160,9 +160,13 @@ it('rejects external previews without an authenticated actor before writing', fu
     ));
 
     auth()->logout();
+    $pages = Page::query()->count();
 
-    ExecuteExternalPageImportAction::run($preview, migrationAssistantExternalTarget($site, $layout, $type));
-})->throws(AuthorizationException::class, 'authenticated actor');
+    expect(fn (): mixed => ExecuteExternalPageImportAction::run($preview, migrationAssistantExternalTarget($site, $layout, $type)))
+        ->toThrow(AuthorizationException::class, 'authenticated actor')
+        ->and(Page::query()->count())->toBe($pages)
+        ->and(ImportSession::query()->count())->toBe(0);
+});
 
 it('records the explicit actor when no ambient user is authenticated', function (): void {
     $layout = Layout::factory()->create();

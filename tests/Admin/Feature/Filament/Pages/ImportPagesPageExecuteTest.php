@@ -43,7 +43,11 @@ function writeExecutePackage(string $absolutePath, string $uuid, int $siteId, st
         ],
     ], JSON_THROW_ON_ERROR);
 
+    // Only a website that is known here can take the page.
+    $siteJson = json_encode(['type' => 'site', 'ref' => 'site:' . $siteId, 'id' => $siteId, 'attributes' => ['name' => Site::query()->whereKey($siteId)->value('name')]], JSON_THROW_ON_ERROR);
+
     $integrity = ['files' => [
+        'relations/sites/site.json' => ChecksumGenerator::forString($siteJson),
         'manifest.json' => ChecksumGenerator::forString($manifestJson),
         sprintf('pages/%s.json', $uuid) => ChecksumGenerator::forString($pageJson),
     ]];
@@ -53,6 +57,7 @@ function writeExecutePackage(string $absolutePath, string $uuid, int $siteId, st
     $zip->addFromString('manifest.json', $manifestJson);
     $zip->addFromString('integrity.json', json_encode($integrity, JSON_THROW_ON_ERROR));
     $zip->addFromString(sprintf('pages/%s.json', $uuid), $pageJson);
+    $zip->addFromString('relations/sites/site.json', $siteJson);
     $zip->close();
 }
 
@@ -91,7 +96,7 @@ function bootExecuteWizardToDispatch(string $archiveName, string $workspaceName)
         ->call('advanceToResolve')
         ->assertSet('step', ImportPagesPage::STEP_VALIDATE);
 
-    $component->set('confirmation', $workspaceName);
+    $component->set('confirmation', 'Execute Site');
     $component->call('dispatchImport')
         ->assertSet('step', ImportPagesPage::STEP_EXECUTING);
 

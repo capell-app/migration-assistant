@@ -29,8 +29,6 @@ class InstallMigrationAssistantPermissionsAction
 
     public const string PERMISSION_PAGE_IMPORT = 'page.import';
 
-    public const string PERMISSION_PAGE_IMPORT_UPDATE_SHARED = 'page.import.update-shared-relations';
-
     public const string PERMISSION_PAGE_IMPORT_PUBLISH_LIVE = 'page.import.publish-live';
 
     public const string PERMISSION_IMPORT_SESSION_VIEW = 'import-session.view';

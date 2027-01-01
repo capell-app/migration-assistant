@@ -12,6 +12,8 @@ use Capell\MigrationAssistant\Enums\InPlaceDatabaseRefusalReason;
 use Capell\MigrationAssistant\Exceptions\ImportRefusedException;
 use Capell\MigrationAssistant\Models\ImportRollbackReport;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\ImportChangedPages;
+use Capell\MigrationAssistant\Support\RollbackWording;
 use Capell\MigrationAssistant\Support\SafeFailureCause;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -50,6 +52,14 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
         $report = $this->findRollbackReport($sessionIdentifier);
 
         if (! $report instanceof ImportRollbackReport) {
+            $session = $this->findSession($sessionIdentifier);
+            if ($session instanceof ImportSession && ! (bool) $this->option('json') && ImportChangedPages::isAllOfIt($session)) {
+                $this->components->warn((string) __('migration-assistant::rollback.only_changed'));
+                $this->showChanged($session);
+
+                return self::FAILURE;
+            }
+
             $this->components->error((string) __('migration-assistant::commands.rollback_execute.not_found', [
                 'session' => $sessionIdentifier,
             ]));
@@ -85,6 +95,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
                 }
 
                 $this->showPlan($plan);
+                $this->showChanged($report->importSession);
                 if (! $this->isConfirmed()) {
                     return self::FAILURE;
                 }
@@ -118,9 +129,12 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
 
         if ($result->dryRun) {
             $this->showPlan($result);
+            $this->showChanged($report->importSession);
             $this->components->warn((string) __('migration-assistant::commands.rollback_execute.dry_run'));
         } else {
+            $this->showKeptOthers($result);
             $this->showStaying($result);
+            $this->showChanged($report->importSession);
         }
 
         if ($result->manualInstructions > 0) {
@@ -168,6 +182,7 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             'restored' => $plan->restored,
         ]));
         $this->showKeptPages($plan);
+        $this->showKeptOthers($plan);
         $this->showStaying($plan);
     }
 
@@ -178,36 +193,43 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
             return;
         }
 
-        $kinds = [];
-        foreach ($result->stays as $type => $count) {
-            $kind = match ($type) {
-                'user', 'role', 'permission', 'setting', 'translation' => $type,
-                'wordpress_term' => 'category',
-                'wordpress_taxonomy' => 'category_group',
-                'wordpress_redirect' => 'redirect',
-                default => 'other',
-            };
-            $kinds[$kind] = ($kinds[$kind] ?? 0) + $count;
-        }
-
-        $this->components->warn((string) __('migration-assistant::commands.rollback_execute.stays', [
-            'records' => implode(', ', array_map(static fn (string $kind, int $count): string => trans_choice('migration-assistant::commands.rollback_execute.stays_kind.' . $kind, $count), array_keys($kinds), $kinds)),
-        ]));
-        foreach (array_keys($kinds) as $kind) {
-            $this->line('  ' . __('migration-assistant::commands.rollback_execute.stays_where.' . $kind));
+        $this->components->warn((string) RollbackWording::staying($result));
+        foreach (RollbackWording::stayingWhere($result) as $where) {
+            $this->line('  ' . $where);
         }
     }
 
     private function showKeptPages(RollbackExecutionResultData $result): void
     {
-        $kept = array_filter($result->skipped, static fn (array $entry): bool => $entry['type'] === 'page' && $entry['reason'] !== 'missing');
-        foreach ($kept as ['id' => $id, 'reason' => $reason]) {
-            [$key, $table] = [...explode(':', $reason, 2), ''];
-            $known = in_array($key, ['cannot_tell', 'edited_after_import', 'has_references', 'in_use', 'owner_kept', 'page_beneath_kept', 'part_added', 'part_kept', 'picture_in_use'], true);
-            $this->line('  ' . __('migration-assistant::commands.rollback_execute.kept_page', [
-                'id' => $id,
-                'reason' => __('migration-assistant::commands.rollback_execute.kept_because.' . ($known ? $key : 'other'), ['table' => $table]),
-            ]));
+        foreach (RollbackWording::keptPages($result) as ['id' => $id, 'because' => $because]) {
+            $this->line('  ' . __('migration-assistant::commands.rollback_execute.kept_page', ['id' => $id, 'reason' => $because]));
+        }
+    }
+
+    /** Websites, articles and menus that stay, by name. */
+    private function showKeptOthers(RollbackExecutionResultData $result): void
+    {
+        $pictures = RollbackWording::keptPictures($result);
+        if ($pictures !== null) {
+            $this->line('  ' . $pictures);
+        }
+
+        foreach (RollbackWording::keptOthers($result) as ['type' => $type, 'id' => $id, 'because' => $because]) {
+            $this->line('  ' . __('migration-assistant::commands.rollback_execute.kept_other', ['name' => RollbackWording::nameOf($type, $id), 'reason' => $because]));
+        }
+    }
+
+    /** Pages that were there before and keep the imported text, each with the address of its History. */
+    private function showChanged(?ImportSession $session): void
+    {
+        $group = $session instanceof ImportSession ? ImportChangedPages::group($session) : null;
+        if ($group === null) {
+            return;
+        }
+
+        $this->components->warn($group['heading']);
+        foreach ($group['lines'] as ['text' => $text, 'url' => $url]) {
+            $this->line('  ' . $text . ($url === null ? '' : ' ' . $url));
         }
     }
 
@@ -308,6 +330,14 @@ final class ExecuteMigrationAssistantRollbackCommand extends Command
                     ->orWhere((new ImportSession)->getKeyName(), is_numeric($sessionIdentifier) ? (int) $sessionIdentifier : 0);
             })
             ->latest('id')
+            ->first();
+    }
+
+    private function findSession(string $sessionIdentifier): ?ImportSession
+    {
+        return ImportSession::query()
+            ->where('uuid', $sessionIdentifier)
+            ->orWhere((new ImportSession)->getKeyName(), is_numeric($sessionIdentifier) ? (int) $sessionIdentifier : 0)
             ->first();
     }
 

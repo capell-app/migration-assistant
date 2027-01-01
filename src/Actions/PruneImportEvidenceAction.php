@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions;
 
+use Capell\Core\Models\Media;
+use Capell\Core\Support\Media\MediaUse;
+use Capell\MigrationAssistant\Contracts\KeepsImportFiles;
 use Capell\MigrationAssistant\Data\ImportRetentionReportData;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry;
+use Capell\MigrationAssistant\Support\RollbackDecision;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Lorisleiva\Actions\Concerns\AsFake;
@@ -48,19 +54,34 @@ final class PruneImportEvidenceAction
                         $countedPaths[$path] = true;
                     }
 
-                    if ($session->legal_hold || ! $session->status->isTerminal()
+                    // An import that nobody confirmed has written nothing, and its screen cannot be opened again.
+                    if ($session->legal_hold || $session->status->isInProgress()
                         || $session->updated_at === null || $session->updated_at->greaterThanOrEqualTo($cutoff)
                         || RetryImportSessionAction::hasUnresolvedCreatedModels($session)) {
                         return false;
                     }
 
-                    // No current executor writes working_dir. Preserve legacy working
-                    // directories rather than recursively deleting an unverified path.
-                    if ($session->working_dir !== null && $session->working_dir !== '') {
-                        throw new RuntimeException('Unmanaged import working directory.');
+                    // Somebody may have put a picture of an import that failed on a page since. It stays then, and its import too.
+                    $pictures = $this->pictures($session);
+
+                    if ($this->areInUse($pictures)) {
+                        return false;
                     }
 
-                    if (is_string($path) && $path !== '') {
+                    // A folder is removed only by the importer that made it. One that nobody answers for stays.
+                    $keeper = null;
+
+                    if ($session->working_dir !== null && $session->working_dir !== '') {
+                        $keeper = resolve(ImportSessionExecutorRegistry::class)->executorFor($session);
+
+                        if (! $keeper instanceof KeepsImportFiles) {
+                            throw new RuntimeException('Unmanaged import working directory.');
+                        }
+
+                        $bytes = $keeper->sizeOfFiles($session);
+                    }
+
+                    if (! $keeper instanceof KeepsImportFiles && is_string($path) && $path !== '') {
                         $root = config('migration-assistant.paths.imports', 'migration-assistant/imports');
                         if (! is_string($root) || $root === '' || ! str_starts_with($path, trim($root, '/') . '/')
                             || str_contains($path, '..') || str_contains($path, '\\') || str_starts_with($path, '/')) {
@@ -84,9 +105,14 @@ final class PruneImportEvidenceAction
 
                     // Delete files first: a storage failure must retain the complete
                     // recovery trail. A missing file on a later attempt is harmless.
-                    if ($exists && (! $disk->delete($path) || $disk->exists($path))) {
+                    $keeper?->removeFiles($session);
+
+                    if (! $keeper instanceof KeepsImportFiles && $exists && (! $disk->delete($path) || $disk->exists($path))) {
                         throw new RuntimeException('Import archive could not be deleted.');
                     }
+
+                    // Pictures an import brought in before it failed belong to no page, and nothing shows them.
+                    $pictures->each(static fn (Media $media): ?bool => $media->delete());
 
                     $session->rollbackReports()->delete();
                     if ($session->delete() !== true) {
@@ -105,5 +131,23 @@ final class PruneImportEvidenceAction
         }
 
         return $report;
+    }
+
+    /** @return Collection<int, Media> */
+    private function pictures(ImportSession $session): Collection
+    {
+        return Media::query()
+            ->where('model_type', $session->getMorphClass())
+            ->where('model_id', $session->getKey())
+            ->get()
+            ->toBase();
+    }
+
+    /** @param  Collection<int, Media>  $pictures */
+    private function areInUse(Collection $pictures): bool
+    {
+        // Attached to a page, held by one of its fields, or shown in any stored text.
+        return $pictures->contains(static fn (Media $picture): bool => MediaUse::isNeededInTrash($picture))
+            || RollbackDecision::anyShownInTexts(array_values($pictures->all()));
     }
 }

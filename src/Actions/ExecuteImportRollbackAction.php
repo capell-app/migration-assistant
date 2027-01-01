@@ -22,6 +22,7 @@ use Capell\MigrationAssistant\Support\PageTreeTurn;
 use Capell\MigrationAssistant\Support\RollbackDecision;
 use Capell\MigrationAssistant\Support\RollbackProvenance;
 use Carbon\CarbonInterface;
+use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
@@ -111,7 +112,7 @@ final class ExecuteImportRollbackAction
 
         $siteIds = [];
         $everySite = false;
-        $result = $connection->transaction(function () use ($report, $actor, $dryRun, &$siteIds, &$everySite, $connection, $plan, $recorded): RollbackExecutionResultData {
+        $result = $this->store($connection, $report, function () use ($report, $actor, $dryRun, &$siteIds, &$everySite, $connection, $plan, $recorded): RollbackExecutionResultData {
             // A physical plan has taken the turn already when it holds pages. Without pages its account may not write there.
             if (! $plan instanceof DatabaseImportWritePlan) {
                 PageTreeTurn::take($connection);
@@ -291,7 +292,9 @@ final class ExecuteImportRollbackAction
                 }
 
                 if ($reason !== null) {
-                    $skipped[] = $this->skip($entry, $reason);
+                    // Already in the bin, by an earlier undo or by hand: it is not there to be named as staying.
+                    $binnedBefore = $operation === 'created' && method_exists($model, 'trashed') && $model->trashed() === true;
+                    $skipped[] = $this->skip($entry, $binnedBefore ? 'missing' : $reason);
                     $decision->add($index, $model, $operation === 'created', changed: true);
 
                     continue;
@@ -338,7 +341,7 @@ final class ExecuteImportRollbackAction
             $restored = 0;
             // A dry run counts what a real run would do, a real run what it did.
             $binned = $dryRun ? count($toBin) : 0;
-            $pagesBinned = $dryRun ? count(array_filter($toBin, static fn (array $record): bool => $record[0] instanceof Page)) : 0;
+            $binnedPageIds = $dryRun ? array_map(fn (array $record): int|string => $this->scalarKey($record[0]), array_values(array_filter($toBin, static fn (array $record): bool => $record[0] instanceof Page))) : [];
             $moved = false;
 
             if (! $dryRun) {
@@ -415,7 +418,10 @@ final class ExecuteImportRollbackAction
                         }
 
                         $binned++;
-                        $pagesBinned += $model instanceof Page ? 1 : 0;
+                        if ($model instanceof Page) {
+                            $binnedPageIds[] = $this->scalarKey($model);
+                        }
+
                         $softDeleted[] = ['type' => $entries[$index]['type'], 'id' => $this->scalarKey($model)];
                     }
 
@@ -469,9 +475,10 @@ final class ExecuteImportRollbackAction
                 restored: $restored,
                 manualInstructions: $manualRemaining ?? $this->remainingManualSteps($lockedReport, $provenance, $connection, $plan),
                 binned: $binned,
-                pagesBinned: $pagesBinned,
+                pagesBinned: count($binnedPageIds),
                 pagesKept: count(array_filter($skipped, static fn (array $entry): bool => $entry['type'] === 'page' && $entry['reason'] !== 'missing')),
                 stays: array_count_values(array_filter(array_map(static fn (int $index): mixed => $entries[$index]['type'], $stays), is_string(...))),
+                binnedPageIds: $binnedPageIds,
             );
 
             $this->audit($lockedReport, $actor, $result, $skipped === [] ? 'completed' : 'completed_with_skips');
@@ -487,6 +494,31 @@ final class ExecuteImportRollbackAction
         }
 
         return $result;
+    }
+
+    /**
+     * Work that waits for the commit, such as clearing a cache, can fail when the undo is already stored. It is reported,
+     * and the undo still counts, so the person hears what happened and the stored pages are marked old.
+     *
+     * The stored audit is what tells: a callback of our own would run after those of the records' nested transactions.
+     *
+     * @param  Closure(): RollbackExecutionResultData  $undo
+     */
+    private function store(Connection $connection, ImportRollbackReport $report, Closure $undo): RollbackExecutionResultData
+    {
+        $audits = static fn (): int => ImportRollbackAudit::on($connection->getName())->where('import_rollback_report_id', $report->getKey())->where('dry_run', false)->count();
+        $before = $audits();
+        $result = null;
+        try {
+            $connection->transaction(static function () use ($undo, &$result): void {
+                $result = $undo();
+            });
+        } catch (Throwable $throwable) {
+            throw_if(! $result instanceof RollbackExecutionResultData || $audits() === $before, $throwable);
+            report($throwable);
+        }
+
+        return $result instanceof RollbackExecutionResultData ? $result : throw new UnexpectedValueException('An undo returns a result.');
     }
 
     /**
@@ -756,7 +788,7 @@ final class ExecuteImportRollbackAction
 
             $assignedSiteIds = resolve(UserAccess::class)->assignedSiteIds($actor);
 
-            if (! $assignedSiteIds->contains($siteId)) {
+            if ($assignedSiteIds->doesntContain($siteId)) {
                 return false;
             }
 

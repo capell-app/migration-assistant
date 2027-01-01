@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions;
 
+use Capell\Core\Exceptions\RefusedWithReasonException;
 use Capell\Core\Models\Page;
 use Capell\Core\Models\Site;
 use Capell\Core\Models\SiteDomain;
@@ -17,7 +18,6 @@ use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Storage;
 use Lorisleiva\Actions\Concerns\AsFake;
 use Lorisleiva\Actions\Concerns\AsObject;
-use RuntimeException;
 
 /**
  * Re-dispatches the execute plan for a failed import session. Used by
@@ -105,35 +105,8 @@ final class RetryImportSessionAction
         return false;
     }
 
-    public function handle(ImportSession $session): ImportSession
-    {
-        throw_if($session->status !== ImportSessionStatus::Failed, RuntimeException::class, 'Only failed sessions can be retried.');
-
-        $executor = resolve(ImportSessionExecutorRegistry::class)->executorFor($session);
-
-        if ($executor !== null) {
-            throw_unless($executor->canRetry($session), RuntimeException::class, 'Import session source data is no longer present and cannot be retried.');
-
-            return $this->dispatchRetry($session);
-        }
-
-        throw_if(self::hasUnresolvedCreatedModels($session), RuntimeException::class, 'Created content must be rolled back before this import session can be retried.');
-        throw_if($session->resolution_map === null || $session->page_decisions === null || $session->relation_decisions === null, RuntimeException::class, 'Session is missing resolution data and cannot be retried.');
-
-        $archivePath = (string) $session->source_package_path;
-        throw_if($archivePath === '' || ! self::archiveDisk()->exists($archivePath), RuntimeException::class, 'Source archive is no longer present on disk.');
-
-        return $this->dispatchRetry($session);
-    }
-
-    private static function archiveDisk(): Filesystem
-    {
-        $diskName = config('migration-assistant.disk', 'local');
-
-        return Storage::disk(is_string($diskName) ? $diskName : 'local');
-    }
-
-    private static function rollbackReportIsResolved(ImportRollbackReport $rollbackReport): bool
+    /** Whether an undo has already dealt with everything in this report. */
+    public static function rollbackReportIsResolved(ImportRollbackReport $rollbackReport): bool
     {
         $provenance = $rollbackReport->provenance;
         if (is_array($provenance) && ($provenance['version'] ?? null) === 2) {
@@ -184,6 +157,34 @@ final class RetryImportSessionAction
         $stays = $execution['stays'] ?? [];
 
         return $deleted + count($skipped) + (is_array($stays) ? count($stays) : 0) === count($createdModels);
+    }
+
+    public function handle(ImportSession $session): ImportSession
+    {
+        throw_if($session->status !== ImportSessionStatus::Failed, RefusedWithReasonException::class, (string) __('migration-assistant::imports.refused.not_failed'));
+
+        $executor = resolve(ImportSessionExecutorRegistry::class)->executorFor($session);
+
+        if ($executor !== null) {
+            throw_unless($executor->canRetry($session), RefusedWithReasonException::class, (string) __('migration-assistant::imports.refused.source_gone'));
+
+            return $this->dispatchRetry($session);
+        }
+
+        throw_if(self::hasUnresolvedCreatedModels($session), RefusedWithReasonException::class, (string) __('migration-assistant::imports.refused.roll_back_first'));
+        throw_if($session->resolution_map === null || $session->page_decisions === null || $session->relation_decisions === null, RefusedWithReasonException::class, (string) __('migration-assistant::imports.refused.choices_missing'));
+
+        $archivePath = (string) $session->source_package_path;
+        throw_if($archivePath === '' || ! self::archiveDisk()->exists($archivePath), RefusedWithReasonException::class, (string) __('migration-assistant::imports.refused.source_gone'));
+
+        return $this->dispatchRetry($session);
+    }
+
+    private static function archiveDisk(): Filesystem
+    {
+        $diskName = config('migration-assistant.disk', 'local');
+
+        return Storage::disk(is_string($diskName) ? $diskName : 'local');
     }
 
     private function dispatchRetry(ImportSession $session): ImportSession

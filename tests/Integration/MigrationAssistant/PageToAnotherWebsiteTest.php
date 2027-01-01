@@ -79,17 +79,19 @@ it('gives a page its own type, not the type of a site with the same key', functi
         ->and(Page::query()->where('name', 'Moved')->sole()->blueprint_id)->toBe($forPages->id);
 });
 
-it('names the layout or page type this website lacks before it refuses the import', function (string $model, string $column, string $note): void {
+it('names the layout or page type this website lacks and starts no import without it', function (string $model, string $column, string $note): void {
+    // Bug caught: the sentence was only a warning, so the import was queued and failed after three tries.
     [$archive, $page] = pageFromAnotherWebsite();
     $lacking = $model::query()->whereKey($page->getAttribute($column))->sole();
     $said = __('migration-assistant::imports.' . $note, ['name' => $lacking->name, 'key' => $lacking->key]);
     $model::query()->whereKey($lacking->id)->update(['key' => 'something-else', 'name' => 'Something else', 'meta' => json_encode(['built' => 'differently'])]);
 
-    expect(static fn (): array => moveToThisWebsite($archive))->toThrow(RuntimeException::class, 'unresolved references');
+    [$exit] = moveToThisWebsite($archive);
     $session = ImportSession::query()->latest('id')->firstOrFail();
 
-    expect(data_get($session->validation_results, 'warnings'))->toContain($said)
-        ->and($session->status)->toBe(ImportSessionStatus::Failed)
+    expect($exit)->not->toBe(0)
+        ->and(data_get($session->validation_results, 'blocking_errors'))->toContain($said)
+        ->and($session->status)->toBe(ImportSessionStatus::Validated)
         ->and(Page::query()->where('name', 'Moved')->exists())->toBeFalse();
 })->with(['a layout' => [Layout::class, 'layout_id', 'layout_missing'], 'a page type' => [Blueprint::class, 'blueprint_id', 'type_missing']]);
 
@@ -109,6 +111,8 @@ it('asks the same address check before the import as when the pages were first l
     $user = test()->createUserWithRole('super_admin');
     Artisan::call('migration-assistant:import', ['archive' => $archive, '--json' => true, '--actor' => $user instanceof User ? (string) $user->id : '']);
     File::delete($archive);
+    $warnings = data_get(capell_json_array(Artisan::output()), 'validation.warnings');
 
-    expect(json_encode(data_get(capell_json_array(Artisan::output()), 'validation.warnings')))->not->toContain('live page');
+    expect($warnings)->toBeArray()
+        ->and(json_encode($warnings, JSON_THROW_ON_ERROR))->not->toContain('live page');
 });

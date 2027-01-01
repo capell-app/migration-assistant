@@ -102,6 +102,25 @@ final class RollbackDecision
             && ! array_any($single, static fn (mixed $class): bool => is_string($class) && $model instanceof $class);
     }
 
+    /** @param  list<Media>  $pictures */
+    public static function anyShownInTexts(array $pictures): bool
+    {
+        if ($pictures === []) {
+            return false;
+        }
+
+        $own = array_map(static fn (Media $picture): ?string => self::rowName($picture->getTable(), $picture->getKey()), $pictures);
+
+        foreach (self::shownInTexts($pictures) as [, $row]) {
+            // The record of a picture names the picture itself.
+            if ($row === null || ! in_array($row, $own, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @param  bool  $changed  whether the record is no longer the one the import left */
     public function add(int $index, Model $model, bool $created, bool $changed): void
     {
@@ -182,6 +201,35 @@ final class RollbackDecision
             || ! $this->records[$this->at[$whole]]['model'] instanceof Page
             || ! ($model instanceof Translation || $model instanceof PageUrl)
             || $this->ownerOf($model) !== $whole;
+    }
+
+    /**
+     * @param  non-empty-array<int, Media>  $pictures
+     * @return iterable<array{int, string|null}> a picture, and a row whose text shows it
+     */
+    private static function shownInTexts(array $pictures): iterable
+    {
+        $folders = [];
+        $identities = [];
+        foreach ($pictures as $index => $picture) {
+            $identities[(string) $picture->uuid] = $index;
+            $paths = PathGeneratorFactory::create($picture);
+            foreach ([$paths->getPath($picture), $paths->getPathForConversions($picture), $paths->getPathForResponsiveImages($picture)] as $folder) {
+                $folders[trim($folder, '/')][$index] = pathinfo($picture->file_name, PATHINFO_FILENAME);
+            }
+        }
+
+        $table = null;
+        $skipped = array_map(TableName::resolve(...), self::IMPORT_TABLES);
+        foreach (StoredText::rows($table) as [$key, $text]) {
+            if (in_array($table, $skipped, true)) {
+                continue;
+            }
+
+            foreach (self::picturesIn($text, $folders, $identities) as $index) {
+                yield [$index, self::rowName((string) $table, $key)];
+            }
+        }
     }
 
     /**
@@ -739,27 +787,8 @@ final class RollbackDecision
             return;
         }
 
-        $folders = [];
-        $identities = [];
-        foreach ($pictures as $index => $picture) {
-            $identities[(string) $picture->uuid] = $index;
-            $paths = PathGeneratorFactory::create($picture);
-            foreach ([$paths->getPath($picture), $paths->getPathForConversions($picture), $paths->getPathForResponsiveImages($picture)] as $folder) {
-                $folders[trim($folder, '/')][$index] = pathinfo($picture->file_name, PATHINFO_FILENAME);
-            }
-
-        }
-
-        $table = null;
-        $skipped = array_map(TableName::resolve(...), self::IMPORT_TABLES);
-        foreach (StoredText::rows($table) as [$key, $text]) {
-            if (in_array($table, $skipped, true)) {
-                continue;
-            }
-
-            foreach (self::picturesIn($text, $folders, $identities) as $index) {
-                $this->showing[$index][] = self::rowName((string) $table, $key);
-            }
+        foreach (self::shownInTexts($pictures) as [$index, $row]) {
+            $this->showing[$index][] = $row;
         }
     }
 

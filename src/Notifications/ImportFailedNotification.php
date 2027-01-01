@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Notifications;
 
+use Capell\Admin\Support\AdminPanelEntrypoint;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Filament\Actions\Action;
+use Filament\Notifications\Notification as FilamentNotification;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -50,12 +53,21 @@ class ImportFailedNotification extends Notification implements ShouldBeEncrypted
 
     public function toMail(object $notifiable): MailMessage
     {
-        return (new MailMessage)
-            ->subject(__('capell-admin::exchanger.mail.failed_subject'))
+        $session = $this->session();
+        $name = $session->target_label ?? $session->source_filename ?? $this->importSessionId;
+        $reason = $session?->failure_reason;
+
+        $message = (new MailMessage)
+            ->subject(__('migration-assistant::imports.mail_failed_subject', ['name' => $name]))
             ->error()
-            ->line(__('capell-admin::exchanger.mail.failed_intro'))
-            ->line(__('capell-admin::exchanger.mail.failed_reason_prefix') . ' ' . $this->reason())
-            ->action(__('capell-admin::exchanger.mail.failed_cta'), $this->resolveSessionUrl());
+            ->line(__('migration-assistant::imports.mail_failed_intro', ['name' => $name]));
+
+        if (is_string($reason) && $reason !== '') {
+            $message->line(__('migration-assistant::imports.mail_failed_reason', ['reason' => $reason]));
+        }
+
+        return $message
+            ->action(__('migration-assistant::imports.open_import'), $this->resolveSessionUrl());
     }
 
     /** @return array<string, mixed> */
@@ -64,6 +76,27 @@ class ImportFailedNotification extends Notification implements ShouldBeEncrypted
         return [
             'import_session_id' => $this->importSessionId,
             'outcome' => 'failed',
+        ];
+    }
+
+    /**
+     * The admin's bell shows only what is written the way Filament reads it.
+     *
+     * @return array<string, mixed>
+     */
+    public function toDatabase(object $notifiable): array
+    {
+        return [
+            ...$this->toArray($notifiable),
+            ...FilamentNotification::make()
+                ->title((string) __('migration-assistant::imports.bell_failed'))
+                ->danger()
+                ->actions([
+                    Action::make('openImport')
+                        ->label((string) __('migration-assistant::imports.open_import'))
+                        ->url($this->resolveSessionUrl()),
+                ])
+                ->getDatabaseMessage(),
         ];
     }
 
@@ -78,21 +111,12 @@ class ImportFailedNotification extends Notification implements ShouldBeEncrypted
 
             return ImportSessionResource::getUrl('view', [
                 'record' => $session->getKey(),
-            ]);
+            ], panel: AdminPanelEntrypoint::panel());
         } catch (Throwable) {
             $fallback = config('app.url', '/');
 
             return is_string($fallback) ? $fallback : '/';
         }
-    }
-
-    private function reason(): string
-    {
-        $reason = $this->session()?->failure_reason;
-
-        return is_string($reason) && $reason !== ''
-            ? $reason
-            : (string) __('capell-admin::exchanger.mail.failed_intro');
     }
 
     private function session(): ?ImportSession

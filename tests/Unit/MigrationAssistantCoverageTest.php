@@ -24,7 +24,6 @@ use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
-use Capell\MigrationAssistant\Exceptions\NotImplementedException;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Filament\Pages\ImportSitesPage;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
@@ -119,33 +118,6 @@ it('declares migration assistant admin pages tables and health compatibility', f
         ->and(MigrationAssistantHealthCheck::compatibleCapellApiVersion())->toBe('^1.0');
 });
 
-it('keeps relation resolution blocked until required decisions are usable', function (): void {
-    $decisionData = new PageImportDecisionData(
-        sessionId: 123,
-        reviewRows: [],
-        pageDecisions: [],
-        resolveRows: [
-            [
-                'ref' => 'site:10',
-                'top_match' => ['local_id' => 10],
-                'alternatives' => [['local_id' => 11]],
-            ],
-        ],
-        relationDecisions: [
-            'site:10' => [
-                'action' => RelationResolveRow::ACTION_USE_EXISTING,
-                'target_id' => '',
-            ],
-        ],
-        canUpdateSharedRelations: true,
-    );
-
-    $state = AdvancePageImportToValidationAction::run($decisionData, true);
-
-    expect($state->step)->toBe('resolve')
-        ->and($state->notice)->toBe($state::NOTICE_BLOCKED_PENDING_DECISIONS);
-});
-
 it('blocks non-skip decisions for workspace url conflicts before validation', function (): void {
     $decisionData = new PageImportDecisionData(
         sessionId: 456,
@@ -159,11 +131,9 @@ it('blocks non-skip decisions for workspace url conflicts before validation', fu
             'page-one' => ['action' => PageReviewRow::ACTION_CREATE],
         ],
         resolveRows: [],
-        relationDecisions: [],
-        canUpdateSharedRelations: false,
     );
 
-    $state = AdvancePageImportToValidationAction::run($decisionData, true);
+    $state = AdvancePageImportToValidationAction::run($decisionData);
 
     expect($state->step)->toBe('review')
         ->and($state->notice)->toBe($state::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT);
@@ -195,10 +165,10 @@ it('resolves page import status targets and terminal status flags', function ():
         ->and($status->targetId)->toBe(987)
         ->and($status->targetUrl)->toBe('https://example.test/workspace')
         ->and($status->resultSummary)->toBe(['pages_imported' => 2])
-        ->and(ImportSessionStatus::Completed->isTerminal())->toBeTrue()
-        ->and(ImportSessionStatus::Failed->isTerminal())->toBeTrue()
-        ->and(ImportSessionStatus::Abandoned->isTerminal())->toBeTrue()
-        ->and(ImportSessionStatus::Running->isTerminal())->toBeFalse();
+        ->and(ImportSessionStatus::Completed->isInProgress())->toBeFalse()
+        ->and(ImportSessionStatus::Validated->isInProgress())->toBeFalse()
+        ->and(ImportSessionStatus::Queued->isInProgress())->toBeTrue()
+        ->and(ImportSessionStatus::Running->isInProgress())->toBeTrue();
 });
 
 it('exposes null import target and collision defaults', function (): void {
@@ -241,6 +211,21 @@ it('declares import session table columns and summary formatting', function (): 
         ]))->toBe('3 pages, 1 media file, 2 sites, 1 domain, 2 links between pages')
         ->and(DescribeImportResultAction::run(['pages_imported' => 0]))->toBe('Nothing imported')
         ->and(DescribeImportResultAction::run([]))->toBeNull();
+
+    // Bug caught: the history said "Nothing imported" about every finished import from a database or from files.
+    $fromDatabase = ['entities' => [
+        'pages' => ['created' => 2, 'updated' => 1, 'skipped' => 4, 'conflict' => 0],
+        'posts' => ['created' => 3, 'updated' => 0, 'skipped' => 0, 'conflict' => 0],
+        'media' => ['created' => 5, 'updated' => 0, 'skipped' => 0, 'conflict' => 0],
+        'translations' => ['created' => 2, 'updated' => 0, 'skipped' => 0, 'conflict' => 0],
+        'urls' => ['created' => 5, 'updated' => 0, 'skipped' => 0, 'conflict' => 0],
+        'menus' => ['created' => 1, 'updated' => 0, 'skipped' => 0, 'conflict' => 0],
+    ], 'changed_records' => 19];
+    $unchanged = ['entities' => ['pages' => ['created' => 0, 'updated' => 0, 'skipped' => 7, 'conflict' => 0]], 'changed_records' => 0];
+    expect(DescribeImportResultAction::run($fromDatabase))->toBe('5 pages, 1 page updated, 5 media files, 2 translations, 1 other record')
+        ->and(DescribeImportResultAction::importedNothing($fromDatabase))->toBeFalse()
+        ->and(DescribeImportResultAction::importedNothing(['entities' => ['users' => ['created' => 4]]]))->toBeFalse()
+        ->and(DescribeImportResultAction::importedNothing($unchanged))->toBeTrue();
 });
 
 it('keeps external preview, target registry, and notifications serializable', function (): void {
@@ -307,7 +292,6 @@ it('projects migration assistant DTOs to stable array and count contracts', func
         topMatch: ['local_id' => 12, 'strategy' => 'slug', 'confidence' => 0.98, 'reason' => 'Matched slug'],
         alternatives: [['local_id' => 13, 'strategy' => 'name', 'confidence' => 0.7, 'reason' => 'Matched name']],
         warnings: ['Review manually.'],
-        suggestedAction: RelationResolveRow::ACTION_USE_EXISTING,
     );
     $summary = new ImportValidationSummary(
         pages: ['create' => 1, 'update' => 0, 'skip' => 0],
@@ -335,7 +319,6 @@ it('projects migration assistant DTOs to stable array and count contracts', func
         ->and($relationRow->toArray())->toMatchArray([
             'group' => RelationResolveRow::GROUP_SITES,
             'ref' => 'site:12',
-            'suggested_action' => RelationResolveRow::ACTION_USE_EXISTING,
         ])
         ->and($summary->isClean())->toBeTrue()
         ->and($summary->toArray())->toMatchArray([
@@ -368,7 +351,7 @@ it('matches keyed resolver records by exact key then normalised name', function 
         ->and($nameResolver->resolve(['name' => 'Not Found']))->toBeNull();
 });
 
-it('delegates spreadsheet imports to csv reader and keeps unsupported stubs explicit', function (): void {
+it('reads a csv file through the spreadsheet importer', function (): void {
     $path = tempnam(sys_get_temp_dir(), 'migration-assistant-csv-');
     expect($path)->toBeString();
 
@@ -385,9 +368,7 @@ it('delegates spreadsheet imports to csv reader and keeps unsupported stubs expl
         ->and($result->rows)->toBe([
             ['title' => 'Home', 'url' => '/home'],
             ['title' => 'About', 'url' => '/about'],
-        ])
-        ->and(NotImplementedException::forPhase('H4', 'Site importer')->getMessage())
-        ->toBe('Site importer is not implemented yet — tracked in phase H4.');
+        ]);
 });
 
 it('requires global admin status and import-session permission for policy reads', function (): void {

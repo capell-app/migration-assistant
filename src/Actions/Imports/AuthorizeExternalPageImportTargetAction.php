@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Actions\Imports;
 
 use Capell\Core\Enums\BlueprintSubjectEnum;
+use Capell\Core\Exceptions\RefusedWithReasonException;
 use Capell\Core\Models\Blueprint;
 use Capell\Core\Models\Layout;
 use Capell\Core\Models\Site;
@@ -45,16 +46,16 @@ final class AuthorizeExternalPageImportTargetAction
 
         $layout = Layout::query()->find($requestedTarget->layoutId);
         if (! $layout instanceof Layout || ($layout->site_id !== null && $layout->site_id !== $this->integerKey($site))) {
-            throw new RuntimeException((string) __('migration-assistant::imports.external_target_layout_invalid'));
+            throw new RefusedWithReasonException((string) __('migration-assistant::imports.external_target_layout_invalid'));
         }
 
         $blueprint = Blueprint::query()->find($requestedTarget->blueprintId);
         if (! $blueprint instanceof Blueprint || $blueprint->getRawOriginal('type') !== BlueprintSubjectEnum::Page->value) {
-            throw new RuntimeException((string) __('migration-assistant::imports.external_target_blueprint_invalid'));
+            throw new RefusedWithReasonException((string) __('migration-assistant::imports.external_target_blueprint_invalid'));
         }
 
         if (! $this->siteSupportsLanguage($site, $requestedTarget->languageId)) {
-            throw new RuntimeException((string) __('migration-assistant::imports.external_target_language_invalid'));
+            throw new RefusedWithReasonException((string) __('migration-assistant::imports.external_target_language_invalid'));
         }
 
         return new ExternalPageImportTargetData(

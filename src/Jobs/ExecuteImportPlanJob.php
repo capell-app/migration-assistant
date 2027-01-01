@@ -67,8 +67,10 @@ final class ExecuteImportPlanJob implements ShouldQueue
     public function __construct(public int $importSessionId)
     {
         $this->afterCommit();
-        $queueName = config('migration-assistant.queue.name', 'migration-assistant');
-        $this->onQueue(is_string($queueName) ? $queueName : 'migration-assistant');
+        $queueName = config('migration-assistant.queue.name');
+        if (is_string($queueName) && $queueName !== '') {
+            $this->onQueue($queueName);
+        }
 
         $connection = config('migration-assistant.queue.connection');
         if (is_string($connection) && $connection !== '') {

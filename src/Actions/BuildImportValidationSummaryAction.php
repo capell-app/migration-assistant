@@ -6,7 +6,6 @@ namespace Capell\MigrationAssistant\Actions;
 
 use Capell\MigrationAssistant\Data\ImportValidationSummary;
 use Capell\MigrationAssistant\Data\PageReviewRow;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Services\Import\ImportPreviewNotes;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
 use Capell\MigrationAssistant\Services\Import\ResolutionMap;
@@ -25,30 +24,21 @@ use JsonException;
  */
 final readonly class BuildImportValidationSummaryAction
 {
-    /**
-     * Alternatives below this confidence trigger a warning so the user
-     * knows the resolver wasn't sure about the top match either.
-     */
-    private const float LOW_CONFIDENCE_THRESHOLD = 0.5;
-
     public function __construct(private BuildPageReviewRowsAction $buildPageReviewRows = new BuildPageReviewRowsAction) {}
 
     /**
      * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $pageDecisions
-     * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $relationDecisions
      * @param  int|null  $targetContextId  The draft the import will write into, if any.
      */
     public function run(
         PackageReadResult $package,
         ResolutionMap $map,
         array $pageDecisions,
-        array $relationDecisions,
         ?int $targetContextId = null,
     ): ImportValidationSummary {
         $reviewRows = $this->buildPageReviewRows->run($package, $map);
 
         [$pagesBuckets, $pageBlockers, $pageWarnings] = $this->summarizePages($reviewRows, $pageDecisions);
-        [$relationsBuckets, $relationBlockers, $relationWarnings] = $this->summarizeRelations($map, $relationDecisions);
         $mediaBuckets = $this->summarizeMedia($package, $map);
 
         $actions = [];
@@ -59,15 +49,15 @@ final readonly class BuildImportValidationSummaryAction
 
         $preview = resolve(ImportPreviewNotes::class)->for($package, $map, $actions, $targetContextId);
         $warnings = array_values(array_filter(
-            array_merge($pageWarnings, $relationWarnings, $preview['warnings']),
+            array_merge($pageWarnings, $preview['warnings']),
             static fn (string $entry): bool => $entry !== '',
         ));
 
         return new ImportValidationSummary(
             pages: $pagesBuckets,
-            relations: $relationsBuckets,
+            relations: ['match' => count($map->resolved), 'create' => 0, 'clone' => 0, 'update' => 0, 'skip' => 0],
             media: $mediaBuckets,
-            blockingErrors: array_values(array_merge($pageBlockers, $relationBlockers, $preview['blocking'])),
+            blockingErrors: array_values(array_merge($pageBlockers, $preview['blocking'])),
             warnings: $warnings,
             generatedAt: Date::now()->toIso8601String(),
         );
@@ -96,111 +86,14 @@ final readonly class BuildImportValidationSummaryAction
 
             if ($action === PageReviewRow::ACTION_CREATE
                 && $row->collisionState === PageReviewRow::COLLISION_URL_WORKSPACE) {
-                $blockingErrors[] = sprintf(
-                    'Page %s cannot be created — its URL is already claimed by another workspace.',
-                    $row->title ?? $row->uuid,
-                );
+                $blockingErrors[] = (string) __('migration-assistant::imports.address_taken_in_draft', ['page' => $row->title ?? $row->uuid]);
             }
 
             if ($action === PageReviewRow::ACTION_CREATE
                 && $row->collisionState === PageReviewRow::COLLISION_URL_LIVE) {
-                $warnings[] = sprintf(
-                    'Page %s is set to "create" but its URL already exists on a live page.',
-                    $row->title ?? $row->uuid,
-                );
+                $warnings[] = (string) __('migration-assistant::imports.address_taken_live', ['page' => $row->title ?? $row->uuid]);
             }
 
-        }
-
-        return [$buckets, $blockingErrors, $warnings];
-    }
-
-    /**
-     * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $relationDecisions
-     * @return array{0: array{match: int, create: int, clone: int, update: int, skip: int}, 1: list<string>, 2: list<string>}
-     */
-    private function summarizeRelations(ResolutionMap $map, array $relationDecisions): array
-    {
-        $buckets = ['match' => 0, 'create' => 0, 'clone' => 0, 'update' => 0, 'skip' => 0];
-        $blockingErrors = [];
-        $warnings = [];
-
-        foreach ($map->resolved as $ref => $resolution) {
-            $decision = $relationDecisions[$ref] ?? ['action' => RelationResolveRow::ACTION_USE_EXISTING];
-            $action = is_string($decision['action'])
-                ? $decision['action']
-                : RelationResolveRow::ACTION_USE_EXISTING;
-
-            switch ($action) {
-                case RelationResolveRow::ACTION_USE_EXISTING:
-                    $buckets['match']++;
-                    break;
-                case RelationResolveRow::ACTION_CREATE_NEW:
-                    $buckets['create']++;
-                    break;
-                case RelationResolveRow::ACTION_CLONE_IMPORTED:
-                    $buckets['clone']++;
-                    break;
-                case RelationResolveRow::ACTION_UPDATE_EXISTING:
-                    $buckets['update']++;
-                    $targetId = $decision['target_id'] ?? null;
-                    if ($targetId === null || $targetId === '') {
-                        $blockingErrors[] = sprintf(
-                            'Relation %s is set to "update existing" but has no target id.',
-                            $ref,
-                        );
-                    }
-
-                    break;
-                case RelationResolveRow::ACTION_SKIP:
-                    $buckets['skip']++;
-                    break;
-            }
-
-            foreach ($resolution->alternatives as $alternative) {
-                if ($alternative->confidence < self::LOW_CONFIDENCE_THRESHOLD) {
-                    $warnings[] = sprintf(
-                        'Relation %s has a low-confidence alternative (#%s at %.0f%%).',
-                        $ref,
-                        (string) $alternative->localId,
-                        $alternative->confidence * 100,
-                    );
-                }
-            }
-        }
-
-        foreach ($map->unresolved as $ref) {
-            $decision = $relationDecisions[$ref] ?? null;
-            $action = is_array($decision) && is_string($decision['action'])
-                ? $decision['action']
-                : null;
-
-            $allowed = [
-                RelationResolveRow::ACTION_CREATE_NEW,
-                RelationResolveRow::ACTION_CLONE_IMPORTED,
-                RelationResolveRow::ACTION_SKIP,
-            ];
-
-            if ($action === null || ! in_array($action, $allowed, true)) {
-                $blockingErrors[] = sprintf(
-                    'Relation %s is unresolved — pick create/clone/skip before dispatching.',
-                    $ref,
-                );
-
-                continue;
-            }
-
-            switch ($action) {
-                case RelationResolveRow::ACTION_CREATE_NEW:
-                    $buckets['create']++;
-                    break;
-                case RelationResolveRow::ACTION_CLONE_IMPORTED:
-                    $buckets['clone']++;
-                    break;
-                case RelationResolveRow::ACTION_SKIP:
-                    $buckets['skip']++;
-                    break;
-            }
         }
 
         return [$buckets, $blockingErrors, $warnings];

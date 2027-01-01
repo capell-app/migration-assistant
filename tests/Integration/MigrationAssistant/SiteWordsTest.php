@@ -120,7 +120,7 @@ it('names a language and a theme this website lacks, before and after', function
         return $relation;
     });
 
-    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [], [])->warnings);
+    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [])->warnings);
     $report = importSite($file, $source);
     $site = Site::query()->findOrFail($report->createdSiteIds[0]);
 
@@ -136,7 +136,7 @@ it('refuses a site whose own language this website lacks, and says so before the
         ? [...$relation, 'language_code' => 'is']
         : $relation);
 
-    expect(new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [], [])->blockingErrors)
+    expect(new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [])->blockingErrors)
         ->toContain((string) __('migration-assistant::imports.site_language_missing', ['language' => 'is']))
         ->and(fn (): ImportExecutionReport => importSite($file, $source))->toThrow(RuntimeException::class, 'does not have the language')
         ->and(Language::query()->where('code', 'is')->exists())->toBeFalse();
@@ -178,8 +178,9 @@ it('gives a site that is here another web address only for somebody who may edit
     resolve(PermissionRegistrar::class)->teams = true;
     $person = User::factory()->createOne();
     $person->assignRoleForSite($target, Role::findOrCreate('site-colleague', 'web')->syncPermissions($may ? [Permission::findOrCreate('Update:Site', 'web')] : []));
+
     test()->actingAs($person->refresh());
-    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, $map, [], [])->warnings);
+    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, $map, [])->warnings);
 
     $report = resolve(SiteImportService::class)->import($file, $map);
 
@@ -189,13 +190,14 @@ it('gives a site that is here another web address only for somebody who may edit
         ->and(str_contains(implode(' ', $report->notes), 'You may not add web addresses to this site, so new-home.example'))->toBe(! $may);
 })->with(['may not edit the site' => false, 'may edit the site' => true]);
 
+// Outcome: before anything runs, the person is told which site is refused and whom to ask
 it('refuses a new site and its web addresses from somebody who may not add sites, and says so before', function (): void {
     $source = PageWordsArchive::site(['en' => 'English']);
     $file = siteFile($source);
     test()->actingAs(test()->createUserWithPermission(Permission::findOrCreate('Update:Site', 'web')->name));
     $sites = Site::query()->count();
 
-    expect(new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [], [])->blockingErrors)
+    expect(new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [])->blockingErrors)
         ->toContain('You may not add sites, so the import will be refused. Ask somebody who may to import “' . $source->name . '”.')
         ->and(fn (): ImportExecutionReport => importSite($file, $source))->toThrow(RuntimeException::class, 'You may not add sites')
         ->and(Site::query()->count())->toBe($sites)
@@ -205,6 +207,7 @@ it('refuses a new site and its web addresses from somebody who may not add sites
 it('cleans the settings of a new site, and takes no number or admin setting of the other install', function (): void {
     $source = PageWordsArchive::site(['en' => 'English']);
     $source->update(['default' => true]);
+
     $other = Theme::factory()->create(['key' => 'not-the-default', 'default' => false]);
     $file = siteFile($source, static function (string $entry, array $relation) use ($other): array {
         if (! str_starts_with($entry, 'relations/sites/')) {
@@ -221,7 +224,7 @@ it('cleans the settings of a new site, and takes no number or admin setting of t
         ];
     });
 
-    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [], [])->warnings);
+    $before = implode(' ', new BuildImportValidationSummaryAction()->run($file, newSiteMap($file, $source), [])->warnings);
     $report = importSite($file, $source);
     $site = Site::query()->findOrFail($report->createdSiteIds[0]);
 

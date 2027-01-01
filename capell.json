@@ -106,7 +106,6 @@
             "permissions": [
                 "page.export",
                 "page.import",
-                "page.import.update-shared-relations",
                 "page.import.publish-live",
                 "import-session.view",
                 "import-session.cancel",
@@ -156,7 +155,6 @@
     "permissions": [
         "page.export",
         "page.import",
-        "page.import.update-shared-relations",
         "page.import.publish-live",
         "import-session.view",
         "import-session.cancel",
@@ -219,7 +217,6 @@
             "permissions": [
                 "page.export",
                 "page.import",
-                "page.import.update-shared-relations",
                 "page.import.publish-live",
                 "import-session.view",
                 "import-session.cancel",
@@ -283,7 +280,7 @@
             },
             {
                 "question": "Can I undo an import?",
-                "answer": "Partly. Two commands list the records the import created and put the pages nobody has edited since in the bin, with a preview run first. They do not undo edits made to pages that already existed."
+                "answer": "Partly. A button on the screen of the import, or a command, puts the pages nobody has edited since in the bin. You see what goes and what stays first. They do not undo edits made to pages that already existed."
             },
             {
                 "question": "Does the import run as soon as I confirm?",

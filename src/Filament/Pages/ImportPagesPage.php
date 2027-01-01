@@ -6,6 +6,7 @@ namespace Capell\MigrationAssistant\Filament\Pages;
 
 use BackedEnum;
 use Capell\Admin\Filament\Concerns\HasCapellPageShield;
+use Capell\Admin\Support\Notifications\FailureReason;
 use Capell\Admin\Support\Permissions\CapellAbility;
 use Capell\MigrationAssistant\Actions\Imports\ActorCanStartPageImportAction;
 use Capell\MigrationAssistant\Actions\Imports\AdvancePageImportToValidationAction;
@@ -23,6 +24,7 @@ use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Enums\MigrationAssistantPermission;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
 use Capell\MigrationAssistant\Models\ImportSession;
+use Capell\MigrationAssistant\Support\ImportChangedPages;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Concerns\InteractsWithForms;
@@ -50,8 +52,6 @@ class ImportPagesPage extends Page implements HasForms
     public const string STEP_UPLOAD = 'upload';
 
     public const string STEP_REVIEW = 'review';
-
-    public const string STEP_RESOLVE = 'resolve';
 
     public const string STEP_VALIDATE = 'validate';
 
@@ -90,9 +90,6 @@ class ImportPagesPage extends Page implements HasForms
 
     /** @var list<array<string, mixed>> */
     public array $resolveRows = [];
-
-    /** @var array<string, array{action: string, target_id?: int|string|null, notes?: string}> */
-    public array $relationDecisions = [];
 
     #[Locked]
     public ?int $sessionId = null;
@@ -219,6 +216,16 @@ class ImportPagesPage extends Page implements HasForms
                 return;
             }
 
+            if ($throwable->getMessage() === BindMigrationArchiveUploadAction::ERROR_INVALID_UPLOAD) {
+                Notification::make()
+                    ->danger()
+                    ->title(__('capell-admin::exchanger.import_failed'))
+                    ->body(__('migration-assistant::imports.refused.upload_expired'))
+                    ->send();
+
+                return;
+            }
+
             if ($throwable->getMessage() === BindMigrationArchiveUploadAction::ERROR_UPLOAD_TOO_LARGE) {
                 Notification::make()
                     ->danger()
@@ -232,32 +239,15 @@ class ImportPagesPage extends Page implements HasForms
             Notification::make()
                 ->danger()
                 ->title(__('capell-admin::exchanger.import_failed'))
-                ->body($throwable->getMessage())
+                ->body(FailureReason::of($throwable)->toHtml())
                 ->send();
         }
     }
 
-    /**
-     * Move from review → resolve. Skips straight past resolve when the
-     * resolution map is trivial (no rows surfaced at all).
-     */
+    /** The review step's button. Core's view calls it by this name. */
     public function advanceToResolve(): void
     {
-        if ($this->sessionId === null) {
-            return;
-        }
-
-        try {
-            $this->applyWizardState(
-                AdvancePageImportToValidationAction::run($this->decisionData(), false),
-            );
-        } catch (Throwable $throwable) {
-            Notification::make()
-                ->danger()
-                ->title(__('capell-admin::exchanger.import_failed'))
-                ->body($throwable->getMessage())
-                ->send();
-        }
+        $this->advanceToValidate();
     }
 
     public function backToReview(): void
@@ -265,21 +255,13 @@ class ImportPagesPage extends Page implements HasForms
         $this->step = self::STEP_REVIEW;
     }
 
+    /** The last check's button to go back. Core's view calls it by this name. */
     public function backToResolve(): void
     {
-        if ($this->decisionData()->shouldSkipResolveStep()) {
-            $this->step = self::STEP_REVIEW;
-
-            return;
-        }
-
-        $this->step = self::STEP_RESOLVE;
+        $this->backToReview();
     }
 
-    /**
-     * Re-run the resolver outputs against decisions, persist the dry-run
-     * summary + sanitized decisions, and land on the Validate step.
-     */
+    /** Checks the package again against this website, keeps the result and shows what the import will do. */
     public function advanceToValidate(): void
     {
         if ($this->sessionId === null) {
@@ -288,13 +270,13 @@ class ImportPagesPage extends Page implements HasForms
 
         try {
             $this->applyWizardState(
-                AdvancePageImportToValidationAction::run($this->decisionData(), true),
+                AdvancePageImportToValidationAction::run($this->decisionData()),
             );
         } catch (Throwable $throwable) {
             Notification::make()
                 ->danger()
                 ->title(__('capell-admin::exchanger.import_failed'))
-                ->body($throwable->getMessage())
+                ->body(FailureReason::of($throwable)->toHtml())
                 ->send();
         }
     }
@@ -374,6 +356,14 @@ class ImportPagesPage extends Page implements HasForms
         return $session instanceof ImportSession ? DescribeImportDestinationAction::run($session) : null;
     }
 
+    /** Undoing has nothing to offer such an import, so the result must not promise it. */
+    public function onlyChangedPages(): bool
+    {
+        $session = $this->importSession();
+
+        return $session instanceof ImportSession && ImportChangedPages::isAllOfIt($session);
+    }
+
     public function confirmationMatches(): bool
     {
         if ($this->confirmationExpected === '') {
@@ -383,18 +373,12 @@ class ImportPagesPage extends Page implements HasForms
         return mb_strtolower(trim($this->confirmation)) === mb_strtolower(trim($this->confirmationExpected));
     }
 
-    public function hasUpdateExistingRelationDecision(): bool
-    {
-        return array_any($this->relationDecisions, fn (array $decision): bool => $decision['action'] === 'update_existing');
-    }
-
     public function backToUpload(): void
     {
         $this->step = self::STEP_UPLOAD;
         $this->reviewRows = [];
         $this->pageDecisions = [];
         $this->resolveRows = [];
-        $this->relationDecisions = [];
         $this->validationSummary = [];
         $this->confirmation = '';
         $this->confirmationExpected = '';
@@ -404,11 +388,6 @@ class ImportPagesPage extends Page implements HasForms
         $this->failureReason = null;
         $this->targetId = null;
         $this->targetUrl = null;
-    }
-
-    public function canUpdateSharedRelations(): bool
-    {
-        return CapellAbility::allows(MigrationAssistantPermission::PageImportUpdateSharedRelations->value);
     }
 
     /**
@@ -450,8 +429,6 @@ class ImportPagesPage extends Page implements HasForms
             reviewRows: $this->reviewRows,
             pageDecisions: $this->pageDecisions,
             resolveRows: $this->resolveRows,
-            relationDecisions: $this->relationDecisions,
-            canUpdateSharedRelations: $this->canUpdateSharedRelations(),
         );
     }
 
@@ -462,7 +439,6 @@ class ImportPagesPage extends Page implements HasForms
         $this->reviewRows = $state->reviewRows;
         $this->pageDecisions = $state->pageDecisions;
         $this->resolveRows = $state->resolveRows;
-        $this->relationDecisions = $state->relationDecisions;
         $this->validationSummary = $state->validationSummary;
 
         if ($state->confirmationExpected !== '') {
@@ -487,14 +463,6 @@ class ImportPagesPage extends Page implements HasForms
 
     private function sendWizardNotice(PageImportWizardStateData $state): void
     {
-        if ($state->notice === PageImportWizardStateData::NOTICE_UNRESOLVED_REFERENCES) {
-            Notification::make()
-                ->warning()
-                ->title(__('capell-admin::exchanger.unresolved_references'))
-                ->body(trans_choice('capell-admin::exchanger.unresolved_references_body', $state->noticeCount ?? 0, ['count' => $state->noticeCount ?? 0]))
-                ->send();
-        }
-
         if ($state->notice === PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT) {
             Notification::make()
                 ->danger()
@@ -503,12 +471,6 @@ class ImportPagesPage extends Page implements HasForms
                 ->send();
         }
 
-        if ($state->notice === PageImportWizardStateData::NOTICE_BLOCKED_PENDING_DECISIONS) {
-            Notification::make()
-                ->danger()
-                ->title(__('capell-admin::exchanger.blocked_pending_decisions'))
-                ->send();
-        }
     }
 
     private function sendStatusNotice(PageImportStatusData $status): void

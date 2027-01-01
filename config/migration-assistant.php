@@ -19,7 +19,8 @@ return [
 
     'queue' => [
         'connection' => Env::get('MIGRATOR_QUEUE_CONNECTION'),
-        'name' => Env::get('MIGRATOR_QUEUE', 'migration-assistant'),
+        // Without a name, imports wait in the queue that a plain `queue:work` reads.
+        'name' => Env::get('MIGRATOR_QUEUE'),
     ],
 
     // Dedicated in-place imports re-run Artisan in a child booted from a private configuration cache.

@@ -16,7 +16,6 @@ final class MigrationAssistantPermissionsContribution implements DeclaresPermiss
     public const array KEYS = [
         'page.export',
         'page.import',
-        'page.import.update-shared-relations',
         'page.import.publish-live',
         'import-session.view',
         'import-session.cancel',

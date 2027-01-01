@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Actions;
 
+use Capell\Core\Exceptions\RefusedWithReasonException;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Lorisleiva\Actions\Concerns\AsFake;
 use Lorisleiva\Actions\Concerns\AsObject;
-use RuntimeException;
 
 /**
  * Transitions an import session to the `Abandoned` terminal state. Used
@@ -30,9 +30,7 @@ final class CancelImportSessionAction
     public function handle(ImportSession $session): ImportSession
     {
         if (! self::isCancellable($session)) {
-            throw new RuntimeException(
-                'Import session cannot be cancelled from status ' . $session->status->value,
-            );
+            throw new RefusedWithReasonException((string) __('migration-assistant::imports.refused.cannot_cancel'));
         }
 
         ClaimImportSessionForExecutionAction::run($session, ImportSessionStatus::Abandoned, self::cancellableStatuses());

@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 use Capell\Core\Models\Site;
 use Capell\MigrationAssistant\Actions\InstallMigrationAssistantPermissionsAction;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
 use Capell\MigrationAssistant\Jobs\ExecuteImportPlanJob;
-use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\ChecksumGenerator;
 use Capell\Tests\Support\Concerns\CreatesAdminUser;
 use Illuminate\Support\Facades\Queue;
@@ -117,7 +115,7 @@ beforeEach(function (): void {
     Queue::fake();
 });
 
-it('skips resolve and lands on validate when the map is trivial', function (): void {
+it('goes from the review straight to the last check', function (): void {
     $site = Site::factory()->create();
     $uuid = (string) Str::uuid();
 
@@ -140,33 +138,26 @@ it('skips resolve and lands on validate when the map is trivial', function (): v
     Queue::assertNotPushed(ExecuteImportPlanJob::class);
 });
 
-it('transitions review → resolve when the map has unresolved refs', function (): void {
+it('refuses to start an import whose layout is missing here', function (): void {
     $site = Site::factory()->create();
-    $uuid = (string) Str::uuid();
-    $layoutId = 777;
 
-    stageResolvePackage('migration-assistant/imports/staged/resolve.zip', $uuid, (int) $site->getKey(), $layoutId, '/resolve-step');
+    stageResolvePackage('migration-assistant/imports/staged/resolve.zip', (string) Str::uuid(), (int) $site->getKey(), 777, '/resolve-step');
 
-    $component = Livewire::test(ImportPagesPage::class)
+    Livewire::test(ImportPagesPage::class)
         ->set('data.archive', migrationAssistantStagedPackageUpload('migration-assistant/imports/staged/resolve.zip'))
-        ->set('data.workspace_name', 'Resolve test')
+        ->set('data.workspace_name', 'Missing layout')
         ->call('parseAndAdvance')
-        // Unresolved layout ref keeps the wizard on review after parse (warning surfaced).
+        ->assertSet('step', ImportPagesPage::STEP_REVIEW)
+        ->call('advanceToResolve')
+        ->assertSet('step', ImportPagesPage::STEP_VALIDATE)
+        ->assertSee('777')
+        ->set('confirmation', 'Missing layout')
+        ->call('dispatchImport')
+        ->assertSet('step', ImportPagesPage::STEP_VALIDATE)
+        ->call('backToResolve')
         ->assertSet('step', ImportPagesPage::STEP_REVIEW);
 
-    expect($component->get('resolveRows'))->not->toBeEmpty();
-});
-
-it('hides update_existing when the user lacks the permission', function (): void {
-    test()->actingAsUser();
-
-    expect((new ImportPagesPage)->canUpdateSharedRelations())->toBeFalse();
-});
-
-it('exposes update_existing once the permission is granted', function (): void {
-    migrationAssistantAdminUser()->givePermissionTo(InstallMigrationAssistantPermissionsAction::PERMISSION_PAGE_IMPORT_UPDATE_SHARED);
-
-    expect((new ImportPagesPage)->canUpdateSharedRelations())->toBeTrue();
+    Queue::assertNotPushed(ExecuteImportPlanJob::class);
 });
 
 it('denies publish-live when the user lacks page.import.publish-live', function (): void {
@@ -179,65 +170,4 @@ it('allows publish-live once page.import.publish-live is granted', function (): 
     migrationAssistantAdminUser()->givePermissionTo(InstallMigrationAssistantPermissionsAction::PERMISSION_PAGE_IMPORT_PUBLISH_LIVE);
 
     expect((new ImportPagesPage)->canPublishLive())->toBeTrue();
-});
-
-it('blocks dispatch when a relation decision is invalid and persists decisions when valid', function (): void {
-    $site = Site::factory()->create();
-    $uuid = (string) Str::uuid();
-
-    $relativePath = 'migration-assistant/imports/staged/relation-decisions.zip';
-    $absolutePath = Storage::disk('local')->path($relativePath);
-    if (! is_dir(dirname($absolutePath))) {
-        mkdir(dirname($absolutePath), 0777, true);
-    }
-
-    writeBasicImportPackage($absolutePath, $uuid, (int) $site->getKey(), '/relation-decisions');
-
-    $siteRef = 'site:' . $site->getKey();
-
-    $component = Livewire::test(ImportPagesPage::class)
-        ->set('data.archive', migrationAssistantStagedPackageUpload($relativePath))
-        ->set('data.workspace_name', 'Relations')
-        ->call('parseAndAdvance')
-        ->assertSet('step', ImportPagesPage::STEP_REVIEW);
-
-    // Force an invalid decision: use_existing with no target_id.
-    $component->set('resolveRows', [
-        [
-            'group' => 'sites',
-            'ref' => $siteRef,
-            'top_match' => ['local_id' => $site->getKey(), 'strategy' => 'uuid', 'confidence' => 1.0, 'reason' => ''],
-            'alternatives' => [['local_id' => 999, 'strategy' => 'slug', 'confidence' => 0.5, 'reason' => 'also plausible']],
-            'warnings' => [],
-            'suggested_action' => RelationResolveRow::ACTION_USE_EXISTING,
-        ],
-    ]);
-    $component->set('relationDecisions', [
-        $siteRef => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => null],
-    ]);
-
-    $component->call('advanceToValidate')
-        ->assertSet('step', ImportPagesPage::STEP_RESOLVE);
-
-    Queue::assertNotPushed(ExecuteImportPlanJob::class);
-
-    // Provide a valid decision and advance.
-    $component->set('relationDecisions', [
-        $siteRef => ['action' => RelationResolveRow::ACTION_USE_EXISTING, 'target_id' => $site->getKey()],
-    ]);
-
-    $component->call('advanceToValidate')
-        ->assertSet('step', ImportPagesPage::STEP_VALIDATE);
-
-    // Dispatch from validate requires confirmation.
-    $component->set('confirmation', 'Relations');
-    $component->call('dispatchImport')
-        ->assertSet('step', ImportPagesPage::STEP_EXECUTING);
-
-    Queue::assertPushed(ExecuteImportPlanJob::class, 1);
-
-    $session = ImportSession::query()->latest('id')->firstOrFail();
-    expect($session->relation_decisions)->toBeArray()
-        ->and($session->relation_decisions[$siteRef]['action'] ?? null)->toBe(RelationResolveRow::ACTION_USE_EXISTING)
-        ->and($session->relation_decisions[$siteRef]['target_id'] ?? null)->toBe($site->getKey());
 });

@@ -43,6 +43,15 @@ enum ImportSessionStatus: string implements HasLabel
         };
     }
 
+    /** Whether a queue worker has this import or will take it. */
+    public function isInProgress(): bool
+    {
+        return match ($this) {
+            self::Queued, self::Running => true,
+            default => false,
+        };
+    }
+
     public function getLabel(): string
     {
         return __('migration-assistant::imports.enums.import_session_status.' . $this->value);

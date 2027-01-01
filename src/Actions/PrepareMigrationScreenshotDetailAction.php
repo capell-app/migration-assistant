@@ -32,7 +32,7 @@ final class PrepareMigrationScreenshotDetailAction
                     'relations' => ['match' => 2, 'create' => 0],
                     'warnings' => ['Two existing pages were deliberately skipped.'],
                 ],
-                'relation_decisions' => ['homepage' => ['action' => 'match', 'notes' => 'Keep the existing homepage relation.']],
+                'relation_decisions' => [],
                 'result_summary' => ['pages_imported' => 0, 'pages_skipped' => 2],
                 'executed_at' => now()->subHour(),
             ]);

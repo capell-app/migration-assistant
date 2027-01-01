@@ -44,6 +44,8 @@ use Capell\Navigation\Models\Navigation;
 use Capell\Tests\Fixtures\Models\User;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\Factory;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Schema\Blueprint as TableBlueprint;
@@ -840,6 +842,9 @@ it('looks a role up by its own key, so a role keyed by uuid is not flagged on a 
     DB::table('roles')->where('name', 'uuid-reader')->update(['uuid' => 'role-uuid-reader']);
     $uuidRole = new class extends Role
     {
+        /** @use HasFactory<Factory<static>> */
+        use HasFactory;
+
         public $incrementing = false;
 
         protected $primaryKey = 'uuid';
@@ -1088,7 +1093,7 @@ it('undoes an ordinary import of pages beneath each other, whichever of them it 
         ->and(array_map(migrationAssistantIsLive(...), [$parent, $child]))->toBe([false, false]);
 })->with(['parent first' => false, 'child first' => true]);
 
-it('puts an updated page back as it was without giving it another page\'s place', function (bool $moved): void {
+it("puts an updated page back as it was without giving it another page's place", function (bool $moved): void {
     // Bug caught: with the tree left out of the comparison, the old numbers would be written over those of another page.
     $actor = migrationAssistantRollbackActor();
     $first = Page::factory()->create();
@@ -1099,7 +1104,7 @@ it('puts an updated page back as it was without giving it another page\'s place'
         'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
     ]);
-    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($second, $before, null)]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($second, $before)]);
     Page::factory()->parent($first)->create();
 
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
@@ -1122,7 +1127,7 @@ it('leaves a page where it is when the parent it had is in the bin', function ()
         'user_id' => $actor->getKey(), 'kind' => ImportSessionKind::PageImport,
         'status' => ImportSessionStatus::Completed, 'source_environment' => 'fixture', 'executed_at' => now(),
     ]);
-    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($page, $before, null)]);
+    $report = CreateDatabaseRollbackReportAction::run($session, [new DatabaseRollbackChange($page, $before)]);
     $old->refresh()->delete();
 
     $result = ExecuteImportRollbackAction::run($report, actor: $actor);
@@ -1203,6 +1208,7 @@ it('keeps the files of pictures that go to the bin', function (): void {
     $report = CreateDatabaseRollbackReportAction::run($session, [migrationAssistantCreatedChange($first, $session), migrationAssistantCreatedChange($second, $session)]);
     $filesystem = Mockery::mock(Filesystem::class);
     $filesystem->shouldNotReceive('removeAllFiles');
+
     app()->instance(Filesystem::class, $filesystem);
 
     // As in a signed in-place rollback, no model events fire.
@@ -1386,7 +1392,7 @@ it('lists what stays for lack of a bin, by number and kind, before and after the
         ->and($result)->toContain($records, $where);
 })->with([
     ['en', 'These stay, because they cannot be brought back: 2 settings, 1 role, 1 person.', 'Roles: remove them in the admin under Roles.'],
-    ['de', 'Diese Datensätze bleiben, weil sie sich nicht zurückholen ließen: 2 Einstellungen, 1 Rolle, 1 Person.', 'Rollen: Entfernen Sie sie im Adminbereich unter „Rollen“.'],
+    ['de', 'Diese Datensätze bleiben, weil sie sich nicht zurückholen ließen: 2 Einstellungen, 1 Rolle, 1 Person.', 'Rollen: Entfernen Sie sie in der Verwaltung unter „Rollen“.'],
 ]);
 
 it('reports how many manual instructions a rollback leaves, in the result and the JSON output', function (): void {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Capell\Core\Models\Media;
 use Capell\Core\Models\Page;
+use Capell\Core\Models\PageDraft;
 use Capell\Core\Models\Site;
 use Capell\Core\Support\TableName;
 use Capell\MigrationAssistant\Support\ImportNotes;
@@ -24,17 +25,23 @@ const PAGE_BELONGINGS_PEOPLE_RECORDS = [
     'contact_activities', 'privacy_consent_records', 'privacy_policy_acceptances', 'privacy_requests', 'privacy_review_candidates', 'privacy_review_deliveries',
 ];
 
+// Outcome: an import never leaves something of a page behind without saying so. Only the migrations know every table.
 /** @return array<string, string> table => migration that ties it to a page */
 function tablesTiedToPages(): array
 {
     $tables = [];
 
     foreach ([...(glob(dirname(__DIR__, 5) . '/packages/*/database/migrations/*.php') ?: []), ...(glob(base_path('../../../../vendor/capell-app/*/database/migrations/*.php')) ?: [])] as $file) {
+        // Adds indexes to tables that other migrations make.
+        if (str_ends_with($file, '_looks_up.php')) {
+            continue;
+        }
+
         // Each part starts with the table it creates or changes.
         foreach (array_slice(preg_split('/Schema::(?:create|table)\(/', (string) file_get_contents($file)) ?: [], 1) as $part) {
             preg_match_all('/[mM]orphs\(\'([a-z_]+)\'/', $part, $morphs);
 
-            $tied = preg_match('/\'(?:pageable|(?:[a-z]+_)?page)_(?:id|uuid)\'|constrained\(TableName::resolve\(\'pages\'\)/', $part) === 1
+            $tied = preg_match('/\'(?:pageable|(?:[a-z]+_)?page)_(?:id|uuid)\'|\'record_type\'|constrained\(TableName::resolve\(\'pages\'\)/', $part) === 1
                 || array_diff($morphs[1], PAGE_BELONGINGS_PEOPLE) !== [];
 
             if (! $tied) {
@@ -59,6 +66,8 @@ it('knows for every table that can belong to a page whether a file carries it, n
         ...PAGE_BELONGINGS_PEOPLE_RECORDS,
         // Makes page_role_restrictions on an install that lives inside another application.
         '2026_12_16_000010_add_embedded_install_tables_and_user_columns',
+        // Adds indexes to tables that are there already.
+        '2026_12_30_000010_index_the_columns_core_looks_up',
     ];
     $unknown = array_diff_key(tablesTiedToPages(), array_flip($known));
 
@@ -101,6 +110,16 @@ it('counts what stays behind for each page, and nothing of other pages or other 
     $attach('something-else', $other->id);
 
     expect(new PageBelongings()->leftBehind([$page->id, $other->id]))->toEqual([$page->id => ['attachments' => 2]]);
+});
+
+it('counts the saved changes of a page that are not live yet', function (): void {
+    $page = Page::factory()->create();
+    PageDraft::query()->create(['site_id' => $page->site_id, 'record_type' => $page->getMorphClass(), 'record_id' => $page->id, 'revision' => (string) Str::uuid(), 'parts' => [], 'saved_at' => now()]);
+    $notes = new ImportNotes;
+    $notes->add('waiting_changes', 'About us');
+
+    expect(new PageBelongings()->leftBehind([$page->id]))->toEqual([$page->id => ['waiting_changes' => 1]])
+        ->and(implode(' ', $notes->messages()))->toContain('About us');
 });
 
 it('counts the sections in the layout of a page and the pictures they hold', function (): void {

@@ -3,7 +3,6 @@
         $journey = [
             'upload' => __('migration-assistant::imports.journey.source'),
             'review' => __('migration-assistant::imports.journey.review'),
-            'resolve' => __('migration-assistant::imports.journey.resolve'),
             'validate' => __('migration-assistant::imports.journey.validate'),
             'executing' => __('migration-assistant::imports.journey.import'),
             'completed' => __('migration-assistant::imports.journey.result'),
@@ -50,9 +49,8 @@
     @if ($step === 'review')
         @php
         $blockingReviewRows = array_values(array_filter($reviewRows, fn (array $row): bool => ($row['collision_state'] ?? null) !== null && ($row['collision_state'] ?? null) !== 'none'));
-        $unresolvedRelations = array_values(array_filter($resolveRows, fn (array $row): bool => ($row['top_match'] ?? null) === null || ! isset($relationDecisions[$row['ref'] ?? ''])));
     @endphp
-        @if ($blockingReviewRows !== [] || $unresolvedRelations !== [])
+        @if ($blockingReviewRows !== [])
             <section
                 class="mb-6 rounded-lg border border-rose-200 bg-rose-50 p-4 dark:border-rose-900 dark:bg-rose-950"
                 aria-labelledby="migration-review-blockers"
@@ -64,7 +62,7 @@
                     {{ __('migration-assistant::imports.journey.review_blocking_heading') }}
                 </h2>
                 <p class="mt-1 text-sm text-rose-700 dark:text-rose-200">
-                    {{ __('migration-assistant::imports.journey.review_blocking_body', ['count' => count($blockingReviewRows) + count($unresolvedRelations)]) }}
+                    {{ __('migration-assistant::imports.journey.review_blocking_body', ['count' => count($blockingReviewRows)]) }}
                 </p>
             </section>
         @endif
@@ -124,7 +122,16 @@
                 {{ __('migration-assistant::imports.journey.result_follow_up_heading') }}
             </h2>
             <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">{{ __('migration-assistant::imports.journey.result_follow_up_body') }}</p>
-            <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">{{ __('migration-assistant::imports.journey.rollback_report_reference') }}</p>
+            <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">{{ __('migration-assistant::imports.journey.' . ($this->onlyChangedPages() ? 'old_texts_reference' : 'rollback_report_reference')) }}</p>
+            @if ($this->sessionId !== null && \Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource::canAccess())
+                <p class="mt-1 text-sm">
+                    <a
+                        href="{{ \Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource::getUrl('view', ['record' => $this->sessionId]) }}"
+                        class="font-medium underline"
+                        >{{ __('migration-assistant::imports.journey.open_import') }}</a
+                    >
+                </p>
+            @endif
         </section>
     @endif
 </div>

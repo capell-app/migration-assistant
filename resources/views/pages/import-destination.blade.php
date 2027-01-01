@@ -14,6 +14,7 @@
             <div class="mt-3">
                 <x-filament::button
                     tag="a"
+                    :color="($quiet ?? false) ? 'gray' : 'primary'"
                     :href="$destination->url"
                 >
                     {{ $destination->urlLabel }}

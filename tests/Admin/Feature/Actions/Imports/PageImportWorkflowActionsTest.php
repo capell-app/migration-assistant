@@ -17,7 +17,6 @@ use Capell\MigrationAssistant\Data\DependencyGraph;
 use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Data\PageReviewRow;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Enums\ImportSessionKind;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Filament\Pages\ImportPagesPage;
@@ -69,7 +68,11 @@ function writeActionImportPackage(
         'shared_relations' => $sharedRelations,
     ], JSON_THROW_ON_ERROR);
 
+    // Only a website that is known here can take the page.
+    $siteJson = json_encode(['type' => 'site', 'ref' => 'site:' . $siteId, 'id' => $siteId, 'attributes' => ['name' => Site::query()->whereKey($siteId)->value('name')]], JSON_THROW_ON_ERROR);
+
     $integrityFiles = [
+        'relations/sites/site.json' => ChecksumGenerator::forString($siteJson),
         'manifest.json' => ChecksumGenerator::forString($manifestJson),
         sprintf('pages/%s.json', $pageUuid) => ChecksumGenerator::forString($pageJson),
     ];
@@ -89,6 +92,7 @@ function writeActionImportPackage(
     $zipArchive->addFromString('manifest.json', $manifestJson);
     $zipArchive->addFromString('integrity.json', json_encode(['files' => $integrityFiles], JSON_THROW_ON_ERROR));
     $zipArchive->addFromString(sprintf('pages/%s.json', $pageUuid), $pageJson);
+    $zipArchive->addFromString('relations/sites/site.json', $siteJson);
 
     if (isset($layoutDescriptorJson)) {
         $zipArchive->addFromString(sprintf('relations/layouts/%d.json', $layoutId), $layoutDescriptorJson);
@@ -195,15 +199,13 @@ function startActionImportWizard(string $archiveName, string $workspaceName, ?in
     return [$state, $pageUuid, $site];
 }
 
-function actionDecisionDataFromState(PageImportWizardStateData $state, bool $canUpdateSharedRelations = true): PageImportDecisionData
+function actionDecisionDataFromState(PageImportWizardStateData $state): PageImportDecisionData
 {
     return new PageImportDecisionData(
         sessionId: $state->sessionId,
         reviewRows: $state->reviewRows,
         pageDecisions: $state->pageDecisions,
         resolveRows: $state->resolveRows,
-        relationDecisions: $state->relationDecisions,
-        canUpdateSharedRelations: $canUpdateSharedRelations,
     );
 }
 
@@ -316,7 +318,6 @@ it('moves site upload state to review state using a site import session', functi
         ->and($state->reviewRows[0]['uuid'] ?? null)->toBe($pageUuid)
         ->and($state->reviewRows[0]['site_ref'] ?? null)->toBe('site:' . $sourceSiteId)
         ->and($state->resolveRows[0]['ref'] ?? null)->toBe('site:' . $sourceSiteId)
-        ->and($state->relationDecisions['site:' . $sourceSiteId]['action'] ?? null)->toBe(RelationResolveRow::ACTION_CREATE_NEW)
         ->and($session->kind)->toBe(ImportSessionKind::SiteImport)
         ->and($session->status)->toBe(ImportSessionStatus::Mapped);
 
@@ -358,7 +359,7 @@ it('resolves only page import sessions owned by the active user', function (): v
     test()->actingAsAdmin(['email' => 'other-import-admin@example.test']);
 
     expect(ResolvePageImportSessionAction::run($state->sessionId))->toBeNull()
-        ->and(AdvancePageImportToValidationAction::run(actionDecisionDataFromState($state), true)->step)
+        ->and(AdvancePageImportToValidationAction::run(actionDecisionDataFromState($state))->step)
         ->toBe(ImportPagesPage::STEP_UPLOAD)
         ->and(DispatchPageImportAction::run($state->sessionId, [], '', '')->step)
         ->toBe(ImportPagesPage::STEP_VALIDATE)
@@ -366,53 +367,18 @@ it('resolves only page import sessions owned by the active user', function (): v
         ->toBe(ImportPagesPage::STEP_EXECUTING);
 });
 
-it('moves review state to resolve when shared relations need decisions', function (): void {
-    [$state] = startActionImportWizard('action-resolve.zip', 'Action Resolve', 777);
-
-    $nextState = AdvancePageImportToValidationAction::run(
-        actionDecisionDataFromState($state),
-        false,
-    );
-
-    expect($nextState->step)->toBe(ImportPagesPage::STEP_RESOLVE)
-        ->and($nextState->resolveRows)->not->toBeEmpty();
-});
-
-it('moves resolve state to validate after decisions are sanitized and summarized', function (): void {
+it('stops at the last check when a layout is missing here, and says which', function (): void {
+    // Bug caught: the wizard offered to create or skip the layout, nothing read the choice and the import failed later.
     [$state, $pageUuid] = startActionImportWizard('action-validate.zip', 'Action Validate', 888);
 
-    $relationDecisions = $state->relationDecisions;
-    $relationDecisions['layout:888'] = [
-        'action' => RelationResolveRow::ACTION_CREATE_NEW,
-        'notes' => '',
-    ];
-
-    $nextState = AdvancePageImportToValidationAction::run(
-        new PageImportDecisionData(
-            sessionId: $state->sessionId,
-            reviewRows: $state->reviewRows,
-            pageDecisions: $state->pageDecisions,
-            resolveRows: $state->resolveRows,
-            relationDecisions: $relationDecisions,
-            canUpdateSharedRelations: true,
-        ),
-        true,
-    );
+    $nextState = AdvancePageImportToValidationAction::run(actionDecisionDataFromState($state));
+    $session = actionImportSessionForState($state);
 
     expect($nextState->step)->toBe(ImportPagesPage::STEP_VALIDATE)
-        ->and($nextState->validationSummary['pages'] ?? null)->toBeArray()
-        ->and($nextState->confirmationExpected)->toBe('Action Validate');
-
-    $session = actionImportSessionForState($state);
-    $relationDecisions = $session->relation_decisions ?? [];
-    $layoutDecision = $relationDecisions['layout:888'] ?? null;
-
-    throw_unless(is_array($layoutDecision), RuntimeException::class, 'Expected layout relation decision.');
-
-    expect($session->status)->toBe(ImportSessionStatus::Validated)
-        ->and($session->page_decisions[$pageUuid]['action'] ?? null)->toBe(PageReviewRow::ACTION_CREATE)
-        ->and($layoutDecision['action'] ?? null)->toBe(RelationResolveRow::ACTION_CREATE_NEW)
-        ->and($layoutDecision)->not->toHaveKey('notes');
+        ->and($nextState->confirmationExpected)->toBe('Action Site')
+        ->and(json_encode(data_get($nextState->validationSummary, 'blocking_errors'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))->toContain('888')
+        ->and($session->status)->toBe(ImportSessionStatus::Validated)
+        ->and($session->page_decisions[$pageUuid]['action'] ?? null)->toBe(PageReviewRow::ACTION_CREATE);
 });
 
 it('moves validate state to executing and queues the import job', function (): void {
@@ -420,7 +386,6 @@ it('moves validate state to executing and queues the import job', function (): v
 
     $validatedState = AdvancePageImportToValidationAction::run(
         actionDecisionDataFromState($state),
-        false,
     );
 
     $status = DispatchPageImportAction::run(
@@ -442,7 +407,6 @@ it('does not queue duplicate import jobs when dispatch is submitted twice', func
 
     $validatedState = AdvancePageImportToValidationAction::run(
         actionDecisionDataFromState($state),
-        false,
     );
 
     DispatchPageImportAction::run(
@@ -471,7 +435,6 @@ it('derives dispatch confirmation from stored session state', function (): void 
 
     $validatedState = AdvancePageImportToValidationAction::run(
         actionDecisionDataFromState($state),
-        false,
     );
 
     $status = DispatchPageImportAction::run(
@@ -492,7 +455,6 @@ it('stores the derived dispatch confirmation target with validation results', fu
 
     $validatedState = AdvancePageImportToValidationAction::run(
         actionDecisionDataFromState($state),
-        false,
     );
 
     $session = actionImportSessionForState($validatedState);
@@ -506,7 +468,6 @@ it('uses stored validation blockers when dispatching an import', function (): vo
 
     $validatedState = AdvancePageImportToValidationAction::run(
         actionDecisionDataFromState($state),
-        false,
     );
 
     actionImportSessionForState($validatedState)
@@ -598,7 +559,7 @@ it('keeps imported content unchanged through review validation and queue dispatc
     expect($queue->pushedJobs())->toBe($queuedBeforeImport);
     Queue::assertNotPushed(ExecuteImportPlanJob::class);
 
-    $validated = AdvancePageImportToValidationAction::run(actionDecisionDataFromState($state), true);
+    $validated = AdvancePageImportToValidationAction::run(actionDecisionDataFromState($state));
     $pageSummary = $validated->validationSummary['pages'] ?? null;
     throw_unless(is_array($pageSummary), RuntimeException::class, 'Expected a page validation summary.');
     expect($validated->step)->toBe(ImportPagesPage::STEP_VALIDATE)

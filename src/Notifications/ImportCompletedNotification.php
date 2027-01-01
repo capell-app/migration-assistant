@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Capell\MigrationAssistant\Notifications;
 
+use Capell\Admin\Support\AdminPanelEntrypoint;
 use Capell\MigrationAssistant\Actions\Imports\DescribeImportDestinationAction;
 use Capell\MigrationAssistant\Data\ImportDestinationData;
 use Capell\MigrationAssistant\Filament\Resources\ImportSessions\ImportSessionResource;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Support\ImportNotes;
+use Filament\Actions\Action;
+use Filament\Notifications\Notification as FilamentNotification;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -72,7 +75,7 @@ class ImportCompletedNotification extends Notification implements ShouldBeEncryp
         }
 
         return $message
-            ->action(__('capell-admin::exchanger.mail.completed_cta'), $this->resolveSessionUrl());
+            ->action(__('migration-assistant::imports.open_import'), $this->resolveSessionUrl());
     }
 
     /** @return array<string, mixed> */
@@ -81,6 +84,27 @@ class ImportCompletedNotification extends Notification implements ShouldBeEncryp
         return [
             'import_session_id' => $this->importSessionId,
             'outcome' => 'completed',
+        ];
+    }
+
+    /**
+     * The admin's bell shows only what is written the way Filament reads it.
+     *
+     * @return array<string, mixed>
+     */
+    public function toDatabase(object $notifiable): array
+    {
+        return [
+            ...$this->toArray($notifiable),
+            ...FilamentNotification::make()
+                ->title((string) __('migration-assistant::imports.bell_completed'))
+                ->success()
+                ->actions([
+                    Action::make('openImport')
+                        ->label((string) __('migration-assistant::imports.open_import'))
+                        ->url($this->resolveSessionUrl()),
+                ])
+                ->getDatabaseMessage(),
         ];
     }
 
@@ -108,7 +132,7 @@ class ImportCompletedNotification extends Notification implements ShouldBeEncryp
 
             return ImportSessionResource::getUrl('view', [
                 'record' => $session->getKey(),
-            ]);
+            ], panel: AdminPanelEntrypoint::panel());
         } catch (Throwable) {
             $fallback = config('app.url', '/');
 

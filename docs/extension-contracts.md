@@ -26,6 +26,29 @@ final class ExampleImportSessionExecutorImplementation implements \Capell\Migrat
 app()->bind(\Capell\MigrationAssistant\Contracts\ImportSessionExecutor::class, ExampleImportSessionExecutorImplementation::class);
 ```
 
+An executor that keeps files while an import may still be tried again implements this as well. The clean-up of old imports asks it for their size and has it remove them. Remove only what your importer made for this one import, and throw when the stored path is not such a folder.
+
+<!-- example: contract Capell\MigrationAssistant\Contracts\KeepsImportFiles -->
+
+```php
+<?php
+declare(strict_types=1);
+final class ExampleKeepsImportFilesImplementation implements \Capell\MigrationAssistant\Contracts\ImportSessionExecutor, \Capell\MigrationAssistant\Contracts\KeepsImportFiles
+{
+    // supports(), canRetry() and execute() as in the example above.
+    public function sizeOfFiles(\Capell\MigrationAssistant\Models\ImportSession $session): int
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+    public function removeFiles(\Capell\MigrationAssistant\Models\ImportSession $session): void
+    {
+        throw new LogicException('Implement this package contract for the calling site.');
+    }
+}
+
+resolve(\Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry::class)->register(new ExampleKeepsImportFilesImplementation());
+```
+
 <!-- example: contract Capell\MigrationAssistant\Contracts\ImportSessionSubNavigationExtender -->
 
 ```php

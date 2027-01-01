@@ -44,6 +44,7 @@ use Capell\MigrationAssistant\Support\ImportSessionExecutorRegistry;
 use Capell\MigrationAssistant\Support\ImportSourceRegistry;
 use Capell\MigrationAssistant\Support\ImportTargetRegistry;
 use Capell\MigrationAssistant\Support\Upgrade\InstallMigrationAssistantPermissionsUpgradeStep;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Override;
@@ -83,6 +84,7 @@ final class MigrationAssistantServiceProvider extends AbstractPackageServiceProv
                 '2026_10_29_000002_add_rollback_before_images',
                 '2026_10_30_000001_add_source_identity_to_import_source_keys',
                 '2026_10_30_000002_create_database_source_labels_table',
+                '2026_12_30_000010_index_the_columns_migration_assistant_looks_up',
             ]);
     }
 
@@ -103,6 +105,10 @@ final class MigrationAssistantServiceProvider extends AbstractPackageServiceProv
             ImportRollbackAudit::class,
             ImportSession::class,
         ]);
+
+        $this->registerSchedule(static function (Schedule $schedule): void {
+            $schedule->command('migration-assistant:reclaim-stale')->everyTenMinutes()->withoutOverlapping()->onOneServer();
+        });
 
         $this->app->singletonIf(MigrationAssistantContextResolver::class, NullMigrationAssistantContextResolver::class);
         $this->app->singletonIf(MigrationAssistantRowContributor::class, NullMigrationAssistantRowContributor::class);

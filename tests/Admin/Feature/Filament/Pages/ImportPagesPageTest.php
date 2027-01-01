@@ -100,34 +100,30 @@ it('transitions to review step after parsing a package', function (): void {
     Queue::assertNotPushed(ExecuteImportPlanJob::class);
 });
 
-it('renders one page root and six journey steps with one current result', function (string $step, int $position): void {
+it('renders one page root and five journey steps with one current result', function (string $step, int $position): void {
     $component = Livewire::test(ImportPagesPage::class)->set('step', $step);
     $xpath = importJourneyDom($component->html());
 
     expect(importJourneyNodeCount($xpath, '/html/body/*[not(self::script)]'))->toBe(1)
-        ->and(importJourneyNodeCount($xpath, '//nav[@aria-label="Current step"]/ol/li'))->toBe(6)
+        ->and(importJourneyNodeCount($xpath, '//nav[@aria-label="Current step"]/ol/li'))->toBe(5)
         ->and(importJourneyNodeCount($xpath, '//nav//*[@aria-current="step"]'))->toBe(1)
         ->and($xpath->evaluate('normalize-space(//nav//span[@aria-current="step"])'))->toBe((string) $position);
 })->with([
     'source' => [ImportPagesPage::STEP_UPLOAD, 1],
     'review' => [ImportPagesPage::STEP_REVIEW, 2],
-    'resolve' => [ImportPagesPage::STEP_RESOLVE, 3],
-    'validate' => [ImportPagesPage::STEP_VALIDATE, 4],
-    'import' => [ImportPagesPage::STEP_EXECUTING, 5],
-    'completed result' => [ImportPagesPage::STEP_COMPLETED, 6],
-    'failed result' => [ImportPagesPage::STEP_FAILED, 6],
+    'validate' => [ImportPagesPage::STEP_VALIDATE, 3],
+    'import' => [ImportPagesPage::STEP_EXECUTING, 4],
+    'completed result' => [ImportPagesPage::STEP_COMPLETED, 5],
+    'failed result' => [ImportPagesPage::STEP_FAILED, 5],
 ]);
 
-it('discloses actual confident matches while leading with unresolved relations', function (string $pageClass): void {
+it('lists what was matched here under the technical details, after the pages that need a look', function (string $pageClass): void {
     $component = Livewire::test($pageClass)
         ->set('resolveRows', [
             ['group' => 'layouts', 'ref' => 'layout:matched', 'top_match' => ['local_id' => 42, 'strategy' => 'fingerprint', 'confidence' => 1.0, 'reason' => 'Identical layout structure'], 'alternatives' => [], 'warnings' => []],
             ['group' => 'layouts', 'ref' => 'layout:missing', 'top_match' => null, 'alternatives' => [], 'warnings' => []],
         ])
-        ->set('relationDecisions', [
-            'layout:matched' => ['action' => 'use_existing', 'target_id' => 42],
-            'layout:missing' => ['action' => 'create_new'],
-        ])
+        ->set('reviewRows', [['uuid' => 'page-1', 'collision_state' => 'url_conflict_live']])
         ->set('step', ImportPagesPage::STEP_REVIEW)
         ->assertSee(__('migration-assistant::imports.journey.review_blocking_heading'));
 

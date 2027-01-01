@@ -9,7 +9,6 @@ use Capell\MigrationAssistant\Actions\BuildPageReviewRowsAction;
 use Capell\MigrationAssistant\Data\Imports\PageImportDecisionData;
 use Capell\MigrationAssistant\Data\Imports\PageImportWizardStateData;
 use Capell\MigrationAssistant\Data\PageReviewRow;
-use Capell\MigrationAssistant\Data\RelationResolveRow;
 use Capell\MigrationAssistant\Enums\ImportSessionStatus;
 use Capell\MigrationAssistant\Models\ImportSession;
 use Capell\MigrationAssistant\Services\Import\PackageReader;
@@ -21,17 +20,15 @@ use Lorisleiva\Actions\Concerns\AsObject;
 use RuntimeException;
 
 /**
- * @method static PageImportWizardStateData run(PageImportDecisionData $decisionData, bool $forceValidation = false)
+ * @method static PageImportWizardStateData run(PageImportDecisionData $decisionData)
  */
 final class AdvancePageImportToValidationAction
 {
     use AsFake;
     use AsObject;
 
-    public function handle(
-        PageImportDecisionData $decisionData,
-        bool $forceValidation = false,
-    ): PageImportWizardStateData {
+    public function handle(PageImportDecisionData $decisionData): PageImportWizardStateData
+    {
         if ($decisionData->sessionId === null) {
             return $this->state($decisionData, 'upload');
         }
@@ -41,19 +38,6 @@ final class AdvancePageImportToValidationAction
                 $decisionData,
                 'review',
                 PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT,
-            );
-        }
-
-        if (! $forceValidation && ! $decisionData->shouldSkipResolveStep()) {
-            return $this->state($decisionData, 'resolve');
-        }
-
-        if (! $decisionData->shouldSkipResolveStep()
-            && ! $this->hasValidRelationDecisions($decisionData)) {
-            return $this->state(
-                $decisionData,
-                'resolve',
-                PageImportWizardStateData::NOTICE_BLOCKED_PENDING_DECISIONS,
             );
         }
 
@@ -77,14 +61,12 @@ final class AdvancePageImportToValidationAction
 
         $resolutionMap = $this->hydrateResolutionMap(is_array($session->resolution_map) ? $session->resolution_map : []);
         $pageDecisions = $this->sanitizedPageDecisions($decisionData->pageDecisions);
-        $relationDecisions = $this->sanitizedRelationDecisions($decisionData->relationDecisions);
 
         // Resolved, so that a package's own address check counts here as it does when the pages are listed.
         $summary = new BuildImportValidationSummaryAction(resolve(BuildPageReviewRowsAction::class))->run(
             package: $package,
             map: $resolutionMap,
             pageDecisions: $pageDecisions,
-            relationDecisions: $relationDecisions,
             targetContextId: $session->targetContextId(),
         );
 
@@ -92,7 +74,7 @@ final class AdvancePageImportToValidationAction
 
         $session->forceFill([
             'page_decisions' => $pageDecisions,
-            'relation_decisions' => $relationDecisions,
+            'relation_decisions' => [],
             'validation_results' => [
                 ...$summary->toArray(),
                 'confirmation_expected' => $confirmationExpected,
@@ -106,7 +88,6 @@ final class AdvancePageImportToValidationAction
             reviewRows: $decisionData->reviewRows,
             pageDecisions: $pageDecisions,
             resolveRows: $decisionData->resolveRows,
-            relationDecisions: $relationDecisions,
             validationSummary: [
                 ...$summary->toArray(),
                 'confirmation_expected' => $confirmationExpected,
@@ -126,55 +107,8 @@ final class AdvancePageImportToValidationAction
             reviewRows: $decisionData->reviewRows,
             pageDecisions: $decisionData->pageDecisions,
             resolveRows: $decisionData->resolveRows,
-            relationDecisions: $decisionData->relationDecisions,
             notice: $notice,
         );
-    }
-
-    private function hasValidRelationDecisions(PageImportDecisionData $decisionData): bool
-    {
-        foreach ($decisionData->resolveRows as $row) {
-            if (! is_array($row)) {
-                return false;
-            }
-
-            $ref = (string) ($row['ref'] ?? '');
-            $decision = $decisionData->relationDecisions[$ref] ?? null;
-            if (! is_array($decision)) {
-                return false;
-            }
-
-            $action = $decision['action'] ?? '';
-
-            switch ($action) {
-                case RelationResolveRow::ACTION_USE_EXISTING:
-                    $targetId = $decision['target_id'] ?? null;
-                    if ($targetId === null || $targetId === '') {
-                        return false;
-                    }
-
-                    break;
-                case RelationResolveRow::ACTION_UPDATE_EXISTING:
-                    if (! $decisionData->canUpdateSharedRelations) {
-                        return false;
-                    }
-
-                    $targetId = $decision['target_id'] ?? null;
-                    if ($targetId === null || $targetId === '') {
-                        return false;
-                    }
-
-                    break;
-                case RelationResolveRow::ACTION_CREATE_NEW:
-                case RelationResolveRow::ACTION_CLONE_IMPORTED:
-                case RelationResolveRow::ACTION_SKIP:
-                    break;
-                default:
-                    return false;
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -263,41 +197,6 @@ final class AdvancePageImportToValidationAction
             reason: is_string($entry['reason'] ?? null) ? $entry['reason'] : '',
             alternatives: $alternatives,
         );
-    }
-
-    /**
-     * @param  array<string, array{action: string, target_id?: int|string|null, notes?: string}>  $relationDecisions
-     * @return array<string, array{action: string, target_id?: int|string, notes?: string}>
-     */
-    private function sanitizedRelationDecisions(array $relationDecisions): array
-    {
-        $sanitized = [];
-
-        foreach ($relationDecisions as $ref => $decision) {
-            if (! is_string($ref)) {
-                continue;
-            }
-
-            if (! is_array($decision)) {
-                continue;
-            }
-
-            $action = $decision['action'] ?? RelationResolveRow::ACTION_USE_EXISTING;
-            $entry = ['action' => $action];
-
-            $targetId = $decision['target_id'] ?? null;
-            if (is_int($targetId) || (is_string($targetId) && $targetId !== '')) {
-                $entry['target_id'] = $targetId;
-            }
-
-            if (isset($decision['notes']) && is_string($decision['notes']) && $decision['notes'] !== '') {
-                $entry['notes'] = $decision['notes'];
-            }
-
-            $sanitized[$ref] = $entry;
-        }
-
-        return $sanitized;
     }
 
     private function hasBlockingWorkspaceConflict(PageImportDecisionData $decisionData): bool

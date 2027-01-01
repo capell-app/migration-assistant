@@ -8,7 +8,6 @@ enum MigrationAssistantPermission: string
 {
     case PageExport = 'page.export';
     case PageImport = 'page.import';
-    case PageImportUpdateSharedRelations = 'page.import.update-shared-relations';
     case PageImportPublishLive = 'page.import.publish-live';
     case ImportSessionView = 'import-session.view';
     case ImportSessionCancel = 'import-session.cancel';

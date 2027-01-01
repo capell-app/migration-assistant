@@ -66,7 +66,6 @@ class BuildRelationResolveRowsAction
                 ],
                 alternatives: $alternatives,
                 warnings: $resolution->warnings,
-                suggestedAction: RelationResolveRow::ACTION_USE_EXISTING,
             );
         }
 
@@ -77,7 +76,6 @@ class BuildRelationResolveRowsAction
                 topMatch: null,
                 alternatives: [],
                 warnings: [],
-                suggestedAction: RelationResolveRow::ACTION_CREATE_NEW,
             );
         }
 

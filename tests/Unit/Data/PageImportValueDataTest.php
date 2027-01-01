@@ -40,29 +40,24 @@ final class PageImportValueDataTest extends TestCase
     public function test_page_import_wizard_state_carries_review_and_validation_state(): void
     {
         $state = new PageImportWizardStateData(
-            step: 'resolve',
+            step: 'review',
             sessionId: 7,
             reviewRows: [['title' => 'Imported page']],
             pageDecisions: ['page-1' => ['action' => 'create']],
             resolveRows: [['key' => 'author:ben']],
-            relationDecisions: ['author:ben' => ['action' => 'use_existing', 'target_id' => 9]],
             validationSummary: ['warnings' => 1],
             confirmationExpected: 'IMPORT 1 PAGE',
-            notice: PageImportWizardStateData::NOTICE_UNRESOLVED_REFERENCES,
-            noticeCount: 1,
+            notice: PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT,
         );
 
         $this->assertSame('blocked_by_workspace_conflict', PageImportWizardStateData::NOTICE_BLOCKED_BY_WORKSPACE_CONFLICT);
-        $this->assertSame('blocked_pending_decisions', PageImportWizardStateData::NOTICE_BLOCKED_PENDING_DECISIONS);
-        $this->assertSame('resolve', $state->step);
+        $this->assertSame('review', $state->step);
         $this->assertSame(7, $state->sessionId);
         $this->assertCount(1, $state->reviewRows);
         $this->assertSame('create', $state->pageDecisions['page-1']['action']);
         $this->assertCount(1, $state->resolveRows);
-        $this->assertSame(9, $state->relationDecisions['author:ben']['target_id'] ?? null);
         $this->assertSame(['warnings' => 1], $state->validationSummary);
         $this->assertSame('IMPORT 1 PAGE', $state->confirmationExpected);
-        $this->assertSame('unresolved_references', $state->notice);
-        $this->assertSame(1, $state->noticeCount);
+        $this->assertSame('blocked_by_workspace_conflict', $state->notice);
     }
 }

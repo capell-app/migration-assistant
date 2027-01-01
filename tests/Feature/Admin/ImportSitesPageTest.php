@@ -105,8 +105,6 @@ it('runs the site import wizard through to queued execution', function (): void 
         ->assertSet(sprintf('pageDecisions.%s.action', $pageUuid), PageReviewRow::ACTION_CREATE)
         ->assertSet('resolveRows.0.ref', 'site:' . $sourceSiteId)
         ->call('advanceToResolve')
-        ->assertSet('step', ImportSitesPage::STEP_RESOLVE)
-        ->call('advanceToValidate')
         ->assertSet('step', ImportSitesPage::STEP_VALIDATE)
         ->set('confirmation', $workspaceName)
         ->call('dispatchImport')

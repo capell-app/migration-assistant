@@ -40,7 +40,11 @@ function writeValidatePackage(string $absolutePath, string $uuid, int $siteId, s
         ],
     ], JSON_THROW_ON_ERROR);
 
+    // Only a website that is known here can take the page.
+    $siteJson = json_encode(['type' => 'site', 'ref' => 'site:' . $siteId, 'id' => $siteId, 'attributes' => ['name' => Site::query()->whereKey($siteId)->value('name')]], JSON_THROW_ON_ERROR);
+
     $integrity = ['files' => [
+        'relations/sites/site.json' => ChecksumGenerator::forString($siteJson),
         'manifest.json' => ChecksumGenerator::forString($manifestJson),
         sprintf('pages/%s.json', $uuid) => ChecksumGenerator::forString($pageJson),
     ]];
@@ -50,6 +54,7 @@ function writeValidatePackage(string $absolutePath, string $uuid, int $siteId, s
     $zip->addFromString('manifest.json', $manifestJson);
     $zip->addFromString('integrity.json', json_encode($integrity, JSON_THROW_ON_ERROR));
     $zip->addFromString(sprintf('pages/%s.json', $uuid), $pageJson);
+    $zip->addFromString('relations/sites/site.json', $siteJson);
     $zip->close();
 }
 
@@ -86,7 +91,7 @@ it('advances from review (trivial map) to validate and stores the summary', func
 
     expect($component->get('validationSummary'))->toBeArray()
         ->and($component->get('validationSummary')['pages'] ?? null)->toBeArray()
-        ->and($component->get('confirmationExpected'))->toBe('Validate WS');
+        ->and($component->get('confirmationExpected'))->toBe('Acme Site');
 
     $session = ImportSession::query()->latest('id')->firstOrFail();
     expect($session->status)->toBe(ImportSessionStatus::Validated)
@@ -119,8 +124,8 @@ it('blocks dispatch without a matching confirmation string', function (): void {
         ->assertSet('step', ImportPagesPage::STEP_VALIDATE);
     Queue::assertNotPushed(ExecuteImportPlanJob::class);
 
-    // Correct confirmation (workspace-name fallback, case-insensitive)
-    $component->set('confirmation', 'confirm ws');
+    // Correct confirmation (the name of the website, in any case)
+    $component->set('confirmation', 'beta site');
     $component->call('dispatchImport')
         ->assertSet('step', ImportPagesPage::STEP_EXECUTING);
     Queue::assertPushed(ExecuteImportPlanJob::class, 1);
@@ -148,7 +153,7 @@ it('blocks dispatch while blocking_errors present and succeeds when clean', func
         ),
     ])->save();
 
-    $component->set('confirmation', 'Clean WS');
+    $component->set('confirmation', 'Gamma Site');
     $component->call('dispatchImport')
         ->assertSet('step', ImportPagesPage::STEP_VALIDATE);
     Queue::assertNotPushed(ExecuteImportPlanJob::class);

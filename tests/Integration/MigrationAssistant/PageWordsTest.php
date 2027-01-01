@@ -14,6 +14,7 @@ use Capell\Core\Models\Translation;
 use Capell\Core\Support\Publishing\PublishSentinel;
 use Capell\MigrationAssistant\Actions\BuildImportValidationSummaryAction;
 use Capell\MigrationAssistant\Data\ExportOptions;
+use Capell\MigrationAssistant\Data\ImportValidationSummary;
 use Capell\MigrationAssistant\Data\PageReviewRow;
 use Capell\MigrationAssistant\Services\Import\ImportExecutionReport;
 use Capell\MigrationAssistant\Services\Import\PackageReadResult;
@@ -60,7 +61,7 @@ function importWords(PackageReadResult $package, Site $target, array $decisions 
  */
 function previewWarnings(PackageReadResult $package, Site $target, array $decisions = []): array
 {
-    return (new BuildImportValidationSummaryAction)->run($package, PageWordsArchive::mapTo($package, $target), $decisions, [])->warnings;
+    return (new BuildImportValidationSummaryAction)->run($package, PageWordsArchive::mapTo($package, $target), $decisions)->warnings;
 }
 
 function wordsIn(Page $page, string $code): ?Translation
@@ -114,10 +115,11 @@ it('leaves the words out when asked to, and says so in the file', function (): v
 it('says before the import when no site here is the one the pages belong to', function (): void {
     $site = PageWordsArchive::site(['en' => 'English']);
     $file = PageWordsArchive::export([pageWithWords($site)->id]);
-    $warnings = static fn (ResolutionMap $map): array => (new BuildImportValidationSummaryAction)->run($file, $map, [], [])->warnings;
+    $summary = static fn (ResolutionMap $map): ImportValidationSummary => (new BuildImportValidationSummaryAction)->run($file, $map, []);
+    $here = $summary(PageWordsArchive::mapTo($file, $site));
 
-    expect($warnings(new ResolutionMap(resolved: [], unresolved: [])))->toContain(__('migration-assistant::imports.site_missing', ['name' => $site->name]))
-        ->and($warnings(PageWordsArchive::mapTo($file, $site)))->toBe([]);
+    expect($summary(new ResolutionMap(resolved: [], unresolved: []))->blockingErrors)->toContain(__('migration-assistant::imports.site_missing', ['name' => $site->name]))
+        ->and([$here->blockingErrors, $here->warnings])->toBe([[], []]);
 });
 
 it('brings the words back in each language by its code, whatever numbers the languages have', function (): void {
@@ -266,6 +268,23 @@ it('does not keep text that is far too long, says so, and keeps that page away f
     'title' => [['content' => '<p>x</p>', 'title' => str_repeat('b', 256)]],
     'another field' => [['content' => '<p>x</p>', 'meta' => ['slug' => 'about', 'summary' => str_repeat('c', 2001)]]],
 ]);
+
+it('leaves out a formatted heading that is too long, says so, and keeps the other words', function (string $key): void {
+    $target = PageWordsArchive::site(['en' => 'English']);
+    $file = fileWithEnglish(PageWordsArchive::site(['en' => 'English']), [
+        'content' => '<p>Kept</p>', 'meta' => ['slug' => 'about', 'summary' => 'Kept', $key => '<em>' . str_repeat('d', 1001) . '</em>'],
+    ]);
+
+    $report = importWords($file, $target);
+    $words = wordsIn(PageWordsArchive::imported($report->createdPageIds), 'en');
+
+    expect($report->errors)->toBe([])
+        ->and($words?->title)->toBe('About')
+        ->and($words?->content)->toContain('Kept')
+        ->and($words?->meta)->toHaveKey('summary', 'Kept')->not->toHaveKey($key)
+        ->and(implode(' ', $report->notes))->toContain('formatted heading')
+        ->and(implode(' ', previewWarnings($file, $target)))->toContain('formatted heading');
+})->with(['title_html', 'hero_title_html']);
 
 it('writes words only to the page it creates, whatever page the file names', function (): void {
     $victim = pageWithWords(PageWordsArchive::site(['en' => 'English']));

@@ -39,6 +39,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `packages/migration-assistant/database/migrations/2026_10_29_000002_add_rollback_before_images.php`
 - `packages/migration-assistant/database/migrations/2026_10_30_000001_add_source_identity_to_import_source_keys.php`
 - `packages/migration-assistant/database/migrations/2026_10_30_000002_create_database_source_labels_table.php`
+- `packages/migration-assistant/database/migrations/2026_12_30_000010_index_the_columns_migration_assistant_looks_up.php`
 
 ### Models
 
@@ -67,6 +68,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `ImportSessionSubNavigationExtender`
 - `ImportSourceReader`
 - `ImportTargetGuard`
+- `KeepsImportFiles`
 - `MigrationAssistantContextResolver`
 - `MigrationAssistantRowContributor`
 - `NullMigrationAssistantContextResolver`
@@ -185,7 +187,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 
 ### Scheduled commands
 
-- `migration-assistant:reclaim-stale (everyTenMinutes; manifest declared)`
+- `migration-assistant:reclaim-stale (everyTenMinutes; package registered)`
 
 ### Console command classes
 
@@ -217,8 +219,12 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - `packages/migration-assistant/resources/views/pages/import-destination.blade.php`
 - `packages/migration-assistant/resources/views/pages/import-notes.blade.php`
 - `packages/migration-assistant/resources/views/pages/import-pages.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-session-changed.blade.php`
 - `packages/migration-assistant/resources/views/pages/import-session-destination.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-session-kept.blade.php`
 - `packages/migration-assistant/resources/views/pages/import-session-notes.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-session-timeline.blade.php`
+- `packages/migration-assistant/resources/views/pages/import-undo.blade.php`
 
 
 ## Data Model
@@ -226,7 +232,7 @@ Migration Assistant is an **Available** Capell package in the **Capell Operation
 - Required tables: `import_sessions`, `import_rollback_reports`, `import_rollback_audits`, `import_source_keys`, `database_source_labels`, `database_source_label_locks`.
 - Models: `ImportRollbackAudit`, `ImportRollbackReport`, `ImportSession`.
 - Core record references in migrations: `users via user_id`.
-- Migration files: `2026_05_10_190859_01_create_import_sessions_table.php`, `2026_05_10_190859_02_create_import_rollback_reports_table.php`, `2026_06_04_000001_rename_import_rollback_reports_table.php`, `2026_07_10_000002_encrypt_import_diagnostics.php`, `2026_07_10_120000_harden_import_rollback_provenance.php`, `2026_10_18_000001_add_import_session_legal_hold.php`, `2026_10_29_000001_create_import_source_keys_table.php`, `2026_10_29_000002_add_rollback_before_images.php`, `2026_10_30_000001_add_source_identity_to_import_source_keys.php`, `2026_10_30_000002_create_database_source_labels_table.php`.
+- Migration files: `2026_05_10_190859_01_create_import_sessions_table.php`, `2026_05_10_190859_02_create_import_rollback_reports_table.php`, `2026_06_04_000001_rename_import_rollback_reports_table.php`, `2026_07_10_000002_encrypt_import_diagnostics.php`, `2026_07_10_120000_harden_import_rollback_provenance.php`, `2026_10_18_000001_add_import_session_legal_hold.php`, `2026_10_29_000001_create_import_source_keys_table.php`, `2026_10_29_000002_add_rollback_before_images.php`, `2026_10_30_000001_add_source_identity_to_import_source_keys.php`, `2026_10_30_000002_create_database_source_labels_table.php`, `2026_12_30_000010_index_the_columns_migration_assistant_looks_up.php`.
 - Migration impact: run host migrations through the package install flow before opening package surfaces.
 - Deletion/retention behaviour: migrations declare cascade-on-delete relationships and null-on-delete relationships; no timed pruning or retention schedule is declared in `capell.json`.
 

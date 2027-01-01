@@ -5,29 +5,11 @@ declare(strict_types=1);
 namespace Capell\MigrationAssistant\Data;
 
 /**
- * Row shown in the H2.1 wizard "Resolve relations" step. One entry per
- * shared-relation ref that appeared in the incoming package, grouped by
- * relation kind (layouts, types, sites, media).
- *
- * Mirrors the shape convention of {@see PageReviewRow} — plain readonly
- * DTO with a `toArray()` projection so Livewire + Blade can consume it
- * without leaking the object graph.
- *
- * Persisted shorthand lives in `import_sessions.relation_decisions`
- * keyed by {@see $ref}.
+ * What a package names besides its pages (layouts, page types, sites, pictures) and what it was
+ * matched to here. The review step lists it under the technical details.
  */
 final readonly class RelationResolveRow
 {
-    public const string ACTION_USE_EXISTING = 'use_existing';
-
-    public const string ACTION_CREATE_NEW = 'create_new';
-
-    public const string ACTION_CLONE_IMPORTED = 'clone_imported';
-
-    public const string ACTION_UPDATE_EXISTING = 'update_existing';
-
-    public const string ACTION_SKIP = 'skip';
-
     public const string GROUP_LAYOUTS = 'layouts';
 
     public const string GROUP_TYPES = 'types';
@@ -47,7 +29,6 @@ final readonly class RelationResolveRow
         public ?array $topMatch,
         public array $alternatives,
         public array $warnings,
-        public string $suggestedAction,
     ) {}
 
     /**
@@ -61,7 +42,6 @@ final readonly class RelationResolveRow
             'top_match' => $this->topMatch,
             'alternatives' => $this->alternatives,
             'warnings' => $this->warnings,
-            'suggested_action' => $this->suggestedAction,
         ];
     }
 }
